@@ -267,7 +267,10 @@ that). To link it into a shared library of your own, build it with
 `-DCMAKE_POSITION_INDEPENDENT_CODE=ON`; give each program one copy of
 loom. The library and the code that calls it may be built with or without
 exceptions in any mix, but a library built without them cannot carry a
-task's exception to `WaitFor`: the program ends where the task threw. Code
+task's exception to `WaitFor`, so its tasks must not throw: an exception
+that leaves a task there passes through loom without loom seeing it, and
+ends the program, or, caught around the wait, leaves that task's counter
+and the thread that ran it as they were mid-task. Code
 built with `-D_GLIBCXX_DEBUG` changes the layout of the standard containers
 in loom's introspection types, so it needs a library built the same way.
 

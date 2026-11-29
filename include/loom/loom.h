@@ -465,6 +465,18 @@ namespace detail {
 		std::exception_ptr error;
 		bool Failed() const { return broken || error != nullptr; }
 	};
+	// Get and co_await of a failed future. The same in every build (an
+	// inline function that differs between code built with and without
+	// exceptions would be one of the two in the whole program): the error
+	// is rethrown if there is one, and a future broken where there were no
+	// exceptions to carry it ends the program.
+	inline void RethrowFailure(const FutureStateBase& state)
+	{
+		if (state.error)
+			std::rethrow_exception(state.error);
+		if (state.broken)
+			Misuse("a failed future read where it has no exception to rethrow (its Promise, built without exceptions, was dropped unset)");
+	}
 	// Creates the state's counter (count 1: its value).
 	void CreateFutureCounter(FutureStateBase* state);
 	// CreateFutureCounter, then submits `run` with the state as its userData,
@@ -626,13 +638,7 @@ public:
 	std::add_lvalue_reference_t<T> Get(Help help = Help::WhileWaiting)
 	{
 		Wait(help);
-#if defined(__cpp_exceptions)
-		if (m_State->error)
-			std::rethrow_exception(m_State->error);
-#else
-		if (m_State->Failed())
-			detail::Misuse("Future::Get of a failed future, built without exceptions");
-#endif
+		detail::RethrowFailure(*m_State);
 		if constexpr (!std::is_void_v<T>)
 			return *m_State->value;
 	}
@@ -751,7 +757,6 @@ public:
 			m_State->value.emplace(std::forward<A>(args)...);
 		Complete();
 	}
-#if defined(__cpp_exceptions)
 	// Completes the future with an error for Get to rethrow.
 	void SetException(std::exception_ptr error)
 	{
@@ -759,7 +764,6 @@ public:
 		m_State->error = std::move(error);
 		Complete();
 	}
-#endif
 	bool IsSet() const { return m_Set; }
 
 private:
@@ -781,9 +785,7 @@ private:
 		if (!m_Set)
 		{
 			m_State->broken = true;
-#if defined(__cpp_exceptions)
-			m_State->error = std::make_exception_ptr(BrokenPromise{});
-#endif
+			m_State->error = std::make_exception_ptr(BrokenPromise{}); // null where exceptions are off
 			m_Set = true;
 			detail::SignalFuture(m_State);
 		}
@@ -880,16 +882,6 @@ namespace detail {
 	};
 	void SubmitResumeAfterReaders(MoveWaiter* waiter);
 
-	inline void RethrowFailure(const FutureStateBase& state)
-	{
-#if defined(__cpp_exceptions)
-		if (state.error)
-			std::rethrow_exception(state.error);
-#else
-		if (state.Failed())
-			Misuse("co_await of a failed future, built without exceptions");
-#endif
-	}
 
 	template <typename T, bool Move>
 	struct FutureAwaiter
@@ -1021,14 +1013,9 @@ namespace detail {
 		};
 		FinalAwaiter final_suspend() const noexcept { return {}; }
 
-		void unhandled_exception() noexcept
-		{
-#if defined(__cpp_exceptions)
-			state.error = std::current_exception();
-#else
-			std::terminate();
-#endif
-		}
+		// Only code built with exceptions can get here; the same body in
+		// every build, as for RethrowFailure.
+		void unhandled_exception() noexcept { state.error = std::current_exception(); }
 	};
 
 	template <typename T>
