@@ -15,7 +15,16 @@
 // of the main suite.
 
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+// doctest includes <ciso646> under Clang, whose libstdc++ warns about it from
+// C++20 on.
+#if defined(__clang__)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-W#warnings"
+#endif
 #include <doctest/doctest.h>
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#endif
 
 #include "loom/loom.h"
 
