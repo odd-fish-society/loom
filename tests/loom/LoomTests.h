@@ -2898,6 +2898,48 @@ TEST_CASE("loom: Shutdown — called on several threads at once, one drains and 
 	}
 }
 
+TEST_CASE("loom: Shutdown — the Pool destroyed as soon as one Shutdown returns, while another waits for it")
+{
+	// Under AddressSanitizer the waiting Shutdown read the freed pool.
+	using namespace std::chrono_literals;
+	for (int trial = 0; trial < 10; trial++)
+	{
+		const bool ownerOffMain = trial % 2 == 1;
+		auto* pool = new loom::Pool(loom::PoolConfig{ .workerCount = 2, .shutdownTimeoutMs = 2000 });
+		std::atomic<bool> started{ false };
+		loom::Submit([&] { started = true; std::this_thread::sleep_for(30ms); });
+		while (!started) {}
+		if (!ownerOffMain)
+		{
+			// The destructor drains; another thread's Shutdown waits for it.
+			std::thread other([&] { std::this_thread::sleep_for(5ms); pool->Shutdown(); });
+			delete pool;
+			other.join();
+		}
+		else
+		{
+			// Another thread shuts down and destroys the Pool; the main
+			// thread's Shutdown waits meanwhile, pumping.
+			std::thread owner([&] { pool->Shutdown(); delete pool; });
+			std::this_thread::sleep_for(5ms);
+			pool->Shutdown();
+			owner.join();
+		}
+		CHECK_FALSE(loom::HasActivePool());
+	}
+}
+
+TEST_CASE("loom: Shutdown — inside an Isolated region, it still runs main-thread work from outside the region")
+{
+	std::atomic<bool> ran{ false };
+	{
+		loom::Pool pool(loom::PoolConfig{ .workerCount = 2, .shutdownTimeoutMs = 2000 });
+		loom::Submit([&] { ran = true; }, loom::TaskDesc{ .affinity = loom::Affinity::MainThread });
+		loom::Isolated([&] { pool.Shutdown(); });
+	}
+	CHECK(ran.load()); // lost before: the drain helped only with the region's tasks
+}
+
 TEST_CASE("loom: Pool — a thread that sees the pool active sees it built")
 {
 	for (int round = 0; round < 50; round++)

@@ -621,6 +621,11 @@ struct PoolState
 	// reports the pool as down while it drains).
 	std::atomic<bool>       running{ false };
 	std::atomic<bool>       shutDown{ false }; // Shutdown has returned (a second one waits for it)
+	// The threads inside Pool::Shutdown. The one that drains waits, once it
+	// has set shutDown, for the others to leave before it returns, so a Pool
+	// destroyed right after its Shutdown is never read by another still
+	// waiting for it (the destructor's and another thread's).
+	std::atomic<int>        shutdownCallers{ 0 };
 	std::atomic<bool>       stop{ false };
 	std::thread::id         mainThreadId;
 
@@ -1500,7 +1505,7 @@ static void DrainForShutdown(PoolState& P)
 static void WaitForOtherShutdown(PoolState& P)
 {
 	const bool onMain = std::this_thread::get_id() == P.mainThreadId;
-	while (!P.shutDown.load(std::memory_order_acquire))
+	while (!P.shutDown.load(std::memory_order_seq_cst))
 	{
 		if (onMain)
 			PumpMainThreadTasks();
@@ -1510,13 +1515,30 @@ static void WaitForOtherShutdown(PoolState& P)
 
 void Pool::Shutdown()
 {
+	// Counted as it starts, and uncounted as its last touch of the pool, both
+	// seq_cst (see PoolState::shutdownCallers).
 	PoolState& P = *m_State;
-	if (P.shutDown.load(std::memory_order_acquire))
+	struct Inside
+	{
+		std::atomic<int>& callers;
+		explicit Inside(std::atomic<int>& c) : callers(c) { callers.fetch_add(1, std::memory_order_seq_cst); }
+		~Inside() { callers.fetch_sub(1, std::memory_order_seq_cst); }
+	} inside(P.shutdownCallers);
+	if (P.shutDown.load(std::memory_order_seq_cst))
 		return;
 	// From inside a task, the drain would wait for that task, and then the
 	// thread would join itself.
 	if (t_TaskDepth > 0)
 		Fatal("Pool::Shutdown called from inside a task (the drain would wait for that task)");
+	// Shutdown inside an Isolated region (on the main thread, say) drains
+	// every task, not only the region's: its helping and pumping run all of
+	// them. The region is back when it returns.
+	struct OutsideRegions
+	{
+		uint32_t outer = t_Isolation;
+		OutsideRegions() { t_Isolation = 0; }
+		~OutsideRegions() { t_Isolation = outer; }
+	} outsideRegions;
 	// HasActivePool and PumpMainThreadTasks report the pool as down from
 	// here. One Shutdown runs; one called meanwhile waits for it.
 	if (!P.running.exchange(false, std::memory_order_acq_rel))
@@ -1613,7 +1635,11 @@ void Pool::Shutdown()
 	// reading it: the Pool is freed once Shutdown returns.
 	while (s_Pumping.load(std::memory_order_seq_cst) > 0)
 		std::this_thread::yield();
-	P.shutDown.store(true, std::memory_order_release);
+	// Another Shutdown waiting for this one returns once it sees the pool
+	// down; the Pool may be freed only after it has (this one counts too).
+	P.shutDown.store(true, std::memory_order_seq_cst);
+	while (P.shutdownCallers.load(std::memory_order_seq_cst) > 1)
+		std::this_thread::yield();
 }
 
 bool HasActivePool()
