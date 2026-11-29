@@ -327,9 +327,10 @@ private:
 // it becomes runnable (at Submit, or once its counters reach zero) and gives
 // it back when it finishes. While none is free it waits in the limiter, not
 // in a queue, and the task that finishes hands its unit to the next one:
-// High tasks first, otherwise in the order they became runnable (two that
-// become runnable at the same moment, on different threads, go in either
-// order). A limit of 1 makes a serial queue.
+// High tasks first (the latest High first among them, as each goes to the
+// front), otherwise in the order they became runnable (two that become
+// runnable at the same moment, on different threads, go in either order). A
+// limit of 1 makes a serial queue.
 //
 // A unit is held from queuing to the end of the run, so at most `limit` of
 // the tasks are queued or running, never more running. Low priority decides
@@ -2178,8 +2179,10 @@ std::string DebugDump(TaskNameFn nameOf = nullptr); // both of the above
 // again, when one did not within `timeoutMs` (a long task). One park at a
 // time, and not from a pool thread (it would wait for itself): either
 // asserts, and returns false without touching the park in effect.
-// A dedicated thread unregistered while parked leaves the park to exit, and
-// Shutdown ends a park still in effect.
+// A dedicated thread unregistered while parked leaves the park to exit once
+// nothing is addressed to it; a task still addressed to it runs only after
+// UnparkAll, so the unregister waits until then, and from the thread that
+// called ParkAll it would wait for good. Shutdown ends a park still in effect.
 struct ParkedThread
 {
 	int index = 0;
