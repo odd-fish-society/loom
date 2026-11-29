@@ -5512,6 +5512,38 @@ TEST_CASE("loom: Isolated — a region's task released by a thread outside the r
 	}, 5000));
 }
 
+TEST_CASE("loom: Isolated — a wait takes its region's tasks from the shared queue without walking the rest each time")
+{
+	// The isolated wait walked the whole shared queue from the front for each
+	// task it took: with 100000 foreign entries ahead of 4000 of its own, about
+	// 300 ms in a release build, all under the queue's lock.
+	loom::Pool pool(loom::PoolConfig{ .workerCount = 1, .maxTasks = 1u << 18 });
+	std::atomic<bool> release{ false }, started{ false };
+	loom::ScopedCounter busy(1), foreignDone(100000);
+	loom::Submit([&] { started = true; while (!release) std::this_thread::sleep_for(std::chrono::milliseconds(1)); }, { .signals = busy });
+	while (!started) std::this_thread::yield();
+	std::chrono::steady_clock::duration took{};
+	std::thread outside([&] { // no deque: everything it submits is injected
+		for (int i = 0; i < 100000; i++)
+			loom::Submit([] {}, { .signals = foreignDone });
+		loom::Isolated([&] {
+			loom::ScopedCounter mine(4000);
+			for (int i = 0; i < 4000; i++)
+				loom::Submit([] {}, { .signals = mine });
+			const auto t0 = std::chrono::steady_clock::now();
+			loom::WaitFor(mine);
+			took = std::chrono::steady_clock::now() - t0;
+		});
+	});
+	outside.join();
+	release = true;
+	loom::WaitFor(foreignDone);
+	loom::WaitFor(busy);
+#if defined(NDEBUG) && !defined(__SANITIZE_THREAD__) && !defined(__SANITIZE_ADDRESS__)
+	CHECK(took < std::chrono::milliseconds(100));
+#endif
+}
+
 TEST_CASE("loom: Isolated — a wait finds its region's task below many foreign entries in its own deque")
 {
 	// An inner region queues 100 fire-and-forget tasks above the outer

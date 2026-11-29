@@ -642,10 +642,15 @@ struct PoolState
 	std::vector<std::unique_ptr<WorkerCtx>> workerCtx;
 	std::vector<WorkerCtx*> deques;
 
-	// The injection queue: AnyWorker work from threads without a deque.
+	// The injection queue: AnyWorker work from threads without a deque. The
+	// entries of isolated regions are kept apart, so an isolated wait looking
+	// for its own walks only those, however much else is queued; a taker
+	// outside any region takes from the two in turn.
 	alignas(64) std::mutex  injectMutex;
 	std::deque<uint32_t>    injectQueue[3]; // by Priority
-	std::atomic<int>        injectSize{ 0 }; // all three
+	std::deque<uint32_t>    injectRegionQueue[3]; // by Priority, entries with a region
+	bool                    injectRegionTurn[3] = {}; // which of the two a taker tries first
+	std::atomic<int>        injectSize{ 0 }; // all six
 	// Isolated waits asleep, with their regions: a region's entry injected
 	// wakes its waits (they look for it here; they never steal).
 	std::vector<std::pair<Waiter*, uint32_t>> isolatedSleepers;
@@ -1626,10 +1631,10 @@ void Pool::Shutdown()
 	// Drain-or-assert: the queues must be empty at shutdown.
 	{
 		std::lock_guard<std::mutex> lock(P.injectMutex);
-		for (auto& q : P.injectQueue)
+		for (int p = 0; p < 3; p++)
 		{
-			assert(q.empty() && "AnyWorker tasks abandoned at shutdown");
-			(void)q;
+			assert(P.injectQueue[p].empty() && P.injectRegionQueue[p].empty() && "AnyWorker tasks abandoned at shutdown");
+			(void)p;
 		}
 	}
 	for (WorkerCtx* c : P.deques)
@@ -1812,11 +1817,19 @@ static uint32_t PopInjected(PoolState& P, Priority priority)
 	if (P.injectSize.load(std::memory_order_relaxed) <= 0)
 		return kNoSlot;
 	std::lock_guard<std::mutex> lock(P.injectMutex);
-	auto& q = P.injectQueue[(int)priority];
-	if (q.empty())
+	auto* q = &P.injectQueue[(int)priority];
+	auto& regions = P.injectRegionQueue[(int)priority];
+	if (!regions.empty())
+	{
+		bool& turn = P.injectRegionTurn[(int)priority];
+		if (q->empty() || turn)
+			q = &regions;
+		turn = !turn;
+	}
+	if (q->empty())
 		return kNoSlot;
-	const uint32_t slot = q.front();
-	q.pop_front();
+	const uint32_t slot = q->front();
+	q->pop_front();
 	P.injectSize.fetch_sub(1, std::memory_order_relaxed);
 	return slot;
 }
@@ -1826,7 +1839,7 @@ static bool InjectedInRegion(PoolState& P, uint32_t region, int& priority, std::
 {
 	for (priority = 0; priority < 3; priority++)
 	{
-		auto& q = P.injectQueue[priority];
+		auto& q = P.injectRegionQueue[priority];
 		for (at = q.begin(); at != q.end(); ++at)
 			if (Slot(P, *at & ~kGroupBit).isolation == region)
 				return true;
@@ -1847,7 +1860,7 @@ static uint32_t PopInjectedInRegion(PoolState& P, uint32_t region)
 	if (!InjectedInRegion(P, region, priority, at))
 		return kNoSlot;
 	const uint32_t slot = *at;
-	P.injectQueue[priority].erase(at);
+	P.injectRegionQueue[priority].erase(at);
 	P.injectSize.fetch_sub(1, std::memory_order_relaxed);
 	NoteTaken(P, (Priority)priority);
 	return slot;
@@ -2042,7 +2055,7 @@ static void PushPool(PoolState& P, uint32_t entry, WorkerCtx* ctx)
 		return;
 	}
 	std::lock_guard<std::mutex> lock(P.injectMutex);
-	LOOM_OR_FATAL("queueing a task", P.injectQueue[(int)priority].push_back(entry));
+	LOOM_OR_FATAL("queueing a task", (region != 0 ? P.injectRegionQueue : P.injectQueue)[(int)priority].push_back(entry));
 	P.injectSize.fetch_add(1, std::memory_order_seq_cst);
 	if (region != 0)
 	{
@@ -5291,7 +5304,7 @@ DebugState CaptureDebugState()
 	{
 		if (std::unique_lock<std::mutex> injectLock = LockBriefly(P.injectMutex); injectLock.owns_lock())
 		{
-			for (const auto& q : P.injectQueue)
+			for (const auto& q : P.injectRegionQueue) // the others have no region
 				NoteQueuedRegions(P, q, kGroupBit, seen, &DebugRegion::sharedQueued);
 		}
 		else
