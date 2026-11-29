@@ -4335,7 +4335,7 @@ int main(int argc, char** argv)
 		auto onCrash = [](int sig) {
 			char cmd[256];
 			std::snprintf(cmd, sizeof cmd, "gdb -p %d -batch -ex 'thread apply all bt 50' 1>&2 2>/dev/null", (int)getpid());
-			(void)std::system(cmd);
+			if (std::system(cmd) != 0) {} // best effort: the abort follows either way
 			std::signal(sig, SIG_DFL);
 			std::raise(sig);
 		};
@@ -4362,7 +4362,7 @@ int main(int argc, char** argv)
 			{
 				char cmd[1024];
 				std::snprintf(cmd, sizeof cmd, "gdb -p %d -batch -ex 'thread apply all bt 50' 1>&2 2>/dev/null", (int)getpid());
-				(void)std::system(cmd);
+				if (std::system(cmd) != 0) {} // best effort: the abort follows either way
 			}
 #endif
 			std::abort();

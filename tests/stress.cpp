@@ -330,7 +330,8 @@ void Limits(Rng& rng, uint64_t seed, const Env& env)
 			const uint32_t unit = loom::CurrentLimiterUnit();
 			if (unit >= units.size() || units[unit].fetch_add(1) != 0)
 				unitErrors++;
-			for (volatile int s = 0; s < spin; s = s + 1) {}
+			for (int s = 0; s < spin; s++)
+				std::atomic_signal_fence(std::memory_order_seq_cst);
 			if (change)
 			{
 				uint32_t h = highest.load();

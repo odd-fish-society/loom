@@ -3437,9 +3437,10 @@ TEST_CASE("loom: UnregisterDedicatedThread — every task submitted to the threa
 		{
 			const loom::DedicatedId d = loom::RegisterDedicatedThread({ .name = "r", .idle = loom::DedicatedConfig::Idle::StealFromPool });
 			std::atomic<bool> started{ false }, ran{ false };
-			loom::Submit([&] { started = true; for (volatile int k = 0; k < 1000; k = k + 1) {} }, { .affinity = loom::Affinity::Dedicated, .thread = d });
+			loom::Submit([&] { started = true; for (int k = 0; k < 1000; k++) std::atomic_signal_fence(std::memory_order_seq_cst); }, { .affinity = loom::Affinity::Dedicated, .thread = d });
 			while (!started) {}
-			for (volatile int k = 0; k < (i % 128) * 40; k = k + 1) {}
+			for (int k = 0; k < (i % 128) * 40; k++)
+				std::atomic_signal_fence(std::memory_order_seq_cst);
 			loom::Submit([&] { ran = true; }, { .affinity = loom::Affinity::Dedicated, .thread = d });
 			loom::UnregisterDedicatedThread(d);
 			lost += ran ? 0 : 1;
