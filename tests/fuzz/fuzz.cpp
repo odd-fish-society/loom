@@ -348,6 +348,10 @@ struct Lim
 struct Env
 {
 	int workers = 0;
+	// Tasks read their slot through data(), not operator[]: its bounds check
+	// (on in unoptimised libstdc++ builds) reads the size, which the main
+	// thread's push_back writes while they run (the vector is reserved, so
+	// the slots themselves never move).
 	std::vector<std::unique_ptr<Ded>> ded;
 	std::vector<std::unique_ptr<Lim>> lims; // [0], [1]: leaf; then outer; maybe a blockers one last
 	Lim* blockers = nullptr;
@@ -435,7 +439,7 @@ loom::TaskDesc Desc(const Place& p)
 	loom::TaskDesc d;
 	d.affinity = p.aff;
 	if (p.aff == Affinity::Dedicated)
-		d.thread = g_Env->ded[(size_t)p.ded]->id;
+		d.thread = g_Env->ded.data()[p.ded]->id;
 	d.priority = p.pri;
 	if (p.lim >= 0)
 		d.limiter = g_Env->lims[(size_t)p.lim]->h;
@@ -455,11 +459,11 @@ void CheckPlace(const Place& p, const char* what)
 	if (p.aff == Affinity::MainThread)
 		CHECK(self == g_MainTid, "%s: a MainThread task ran off the main thread", what);
 	else if (p.aff == Affinity::Dedicated)
-		CHECK(self == g_Env->ded[(size_t)p.ded]->tid, "%s: a task for dedicated slot %d ran on another thread (slot %d)", what,
+		CHECK(self == g_Env->ded.data()[p.ded]->tid, "%s: a task for dedicated slot %d ran on another thread (slot %d)", what,
 			p.ded, t_DedSlot);
 	else if (t_DedSlot >= 0 && g_Env->workers > 0)
 	{
-		const Ded& d = *g_Env->ded[(size_t)t_DedSlot];
+		const Ded& d = *g_Env->ded.data()[t_DedSlot];
 		CHECK(d.steal, "%s: an AnyWorker task ran on a %s that does not take pool work", what, d.lane ? "lane" : "Sleep dedicated thread");
 	}
 }
