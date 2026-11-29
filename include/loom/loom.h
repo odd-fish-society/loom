@@ -1109,10 +1109,12 @@ template <typename T>
 // other workers, and it never steals. So the region's work must not depend on
 // work outside it that only this thread could run. With no workers
 // (workerCount 0) a region does not isolate: nobody else could run the rest.
-// Regions nest; the innermost one counts.
+// Regions nest; the innermost one counts. A region is known by a 32-bit
+// tag, so one still open after four billion later Isolated calls would
+// share its tag with one of them.
 namespace detail {
-	uint16_t BeginIsolation();   // returns the region the thread was in
-	void     EndIsolation(uint16_t outer);
+	uint32_t BeginIsolation();   // returns the region the thread was in
+	void     EndIsolation(uint32_t outer);
 	// True when the calling thread is inside so many waits (each one running
 	// tasks while it waits, the next wait inside one of those) that a new
 	// fork-join should not add another level to the pile (16 waits). Without
@@ -1134,7 +1136,7 @@ void Isolated(F&& fn)
 	// Restores the outer region even if fn throws.
 	struct Scope
 	{
-		uint16_t outer = detail::BeginIsolation();
+		uint32_t outer = detail::BeginIsolation();
 		~Scope() { detail::EndIsolation(outer); }
 	} scope;
 	std::forward<F>(fn)();
@@ -2060,7 +2062,7 @@ struct DebugTask
 	Priority      priority = Priority::Normal;
 	Affinity      affinity = Affinity::AnyWorker;
 	LimiterHandle limiter  = kInvalidLimiter;
-	uint16_t      region   = 0; // the Isolated region it was submitted in (0 none)
+	uint32_t      region   = 0; // the Isolated region it was submitted in (0 none)
 };
 
 struct DebugThread
@@ -2081,7 +2083,7 @@ struct DebugThread
 	double        waitingSeconds = 0.0;
 	// The Isolated region it is in (0 none): a wait here runs only that
 	// region's tasks. Inside a task, the task's own region.
-	uint16_t      region = 0;
+	uint32_t      region = 0;
 };
 
 struct DebugCounter
@@ -2112,7 +2114,7 @@ struct DebugLimiter
 // tasks of one Submit of a span may share an entry.
 struct DebugRegion
 {
-	uint16_t         region = 0;
+	uint32_t         region = 0;
 	std::vector<int> threads;         // thread indices in the region now
 	int              mainQueued = 0;  // in the main thread's queue
 	int              dedicatedQueued = 0; // in the dedicated threads' queues

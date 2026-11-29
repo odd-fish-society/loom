@@ -1766,6 +1766,42 @@ TEST_CASE("loom: isolation — without workers a region still waits on outside w
 	CHECK(loom::Count(outside) == 0);
 }
 
+TEST_CASE("loom: isolation — a region still open after 65536 others keeps its own tasks")
+{
+	// Region tags were 16 bits: the 65536th Isolated call after a region
+	// began shared its tag, and the region's wait ran the other's tasks.
+	using namespace std::chrono_literals;
+	loom::Pool pool(loom::PoolConfig{ .workerCount = 2 });
+	std::atomic<bool> inFrame{ false }, frameDone{ false }, submitted{ false };
+	loom::ScopedCounter afterFrame(1), taskDone(1);
+	std::thread other([&] {
+		while (!inFrame) {}
+		for (int i = 0; i < 65534; i++)
+			loom::Isolated([] {});
+		loom::Isolated([&] {
+			// A main-thread task that waits until the frame is over: the
+			// frame's isolated wait must not run it.
+			loom::Submit([&] { loom::WaitFor(afterFrame); }, loom::TaskDesc{ .affinity = loom::Affinity::MainThread, .signals = taskDone });
+		});
+		submitted = true;
+		while (!frameDone) std::this_thread::sleep_for(1ms);
+		loom::Signal(afterFrame);
+	});
+	bool reached = false;
+	loom::Isolated([&] {
+		loom::ScopedCounter frame(1);
+		inFrame = true;
+		loom::Submit([&] { while (!submitted) std::this_thread::sleep_for(1ms); std::this_thread::sleep_for(20ms); }, loom::TaskDesc{ .signals = frame });
+		reached = loom::TryWaitFor(frame, 5000);
+		if (!reached)
+			loom::Signal(afterFrame); // lets the other region's task, on this stack, end
+	});
+	CHECK(reached);
+	frameDone = true;
+	loom::WaitFor(taskDone);
+	other.join();
+}
+
 TEST_CASE("loom: ParallelFor — automatic chunking covers every index once, any size, any pool")
 {
 	for (int workers : { 0, 1, 3, -1 })

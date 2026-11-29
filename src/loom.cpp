@@ -115,16 +115,17 @@ struct alignas(64) TaskSlot
 	// moves one line between cores, not two.
 	TaskFn        fn       = nullptr;                 // 0
 	void*         userData = nullptr;                 // 8
-	Affinity      affinity = Affinity::AnyWorker;     // 16
-	uint8_t       profilerTag   = 0;                       // 17
+	// Byte 16 holds three fields.
+	Affinity      affinity : 2 = Affinity::AnyWorker; // 16
+	Priority      priority : 2 = Priority::Normal;
+	// It owns a callable (Submit(F) with a non-trivial or large one): the
+	// destroy function sits at the end of inlineData (kOwnedDestroyOffset).
+	bool          owned    : 1 = false;
+	uint8_t       profilerTag   = 0;                  // 17
 	uint16_t      limiter  = 0;                       // 18: its limiter's index + 1 (0 none)
 	DedicatedId   thread   = {};                      // 20
 	CounterHandle signals  = kInvalidCounter;         // 24
-	Priority      priority = Priority::Normal;        // 28
-	// It owns a callable (Submit(F) with a non-trivial or large one): the
-	// destroy function sits at the end of inlineData (kOwnedDestroyOffset).
-	bool          owned    = false;                   // 29
-	uint16_t      isolation = 0;                      // 30: the Isolated region it belongs to (0 none)
+	uint32_t      isolation = 0;                      // 28: the Isolated region it belongs to (0 none)
 	uint32_t      nameId   = 0;                       // 32
 	// The next task of a group (a queue entry with kGroupBit), written by the
 	// submitter before the push and read by whoever takes the group (relaxed:
@@ -493,7 +494,7 @@ struct DedicatedState
 	std::deque<uint32_t>   queue;  // MPSC: anyone submits, only it pops
 	std::mutex             mutex;  // guards queue + waiter
 	Waiter*                waiter = nullptr; // set while the thread sleeps
-	uint16_t               waiterRegion = 0; // the isolated region it waits in (0: none)
+	uint32_t               waiterRegion = 0; // the isolated region it waits in (0: none)
 	std::atomic<bool>      stop{ false };
 	std::atomic<bool>      exited{ false }; // out of its loop: only the join is left
 	DedicatedId            id = {};
@@ -570,7 +571,7 @@ struct alignas(64) ThreadDebug
 	std::atomic<uint16_t>      runningLimiter{ 0 }; // the limiter's index + 1, as in the slot
 	std::atomic<CounterHandle> waitingOn{ kInvalidCounter };
 	std::atomic<int64_t>       waitingSince{ 0 };   // steady_clock ticks
-	std::atomic<uint16_t>      region{ 0 };         // t_Isolation
+	std::atomic<uint32_t>      region{ 0 };         // t_Isolation
 	// Whether the thread's innermost activity is running a task (not a wait
 	// inside one): Shutdown's drain counts a running task as progress.
 	std::atomic<bool>          inTask{ false };
@@ -641,7 +642,7 @@ struct PoolState
 	std::atomic<int>        injectSize{ 0 }; // all three
 	// Isolated waits asleep, with their regions: a region's entry injected
 	// wakes its waits (they look for it here; they never steal).
-	std::vector<std::pair<Waiter*, uint16_t>> isolatedSleepers;
+	std::vector<std::pair<Waiter*, uint32_t>> isolatedSleepers;
 
 	// High and Low entries queued anywhere (deques and injection): a search
 	// looks at those queues only when there is something in them, so Normal
@@ -664,7 +665,7 @@ struct PoolState
 	std::deque<uint32_t>    mainQueue;  // MPSC
 	std::mutex              mainMutex;  // guards mainQueue + mainWaiter
 	Waiter*                 mainWaiter = nullptr;
-	uint16_t                mainWaiterRegion = 0; // the isolated region it waits in (0: none)
+	uint32_t                mainWaiterRegion = 0; // the isolated region it waits in (0: none)
 
 	std::mutex              dedicatedMutex;
 	std::vector<std::unique_ptr<DedicatedState>> dedicated;
@@ -719,9 +720,11 @@ struct PoolState
 	std::atomic<ProfilerStateFn> profilerStateHook{ nullptr };
 	std::atomic<ProfilerZoneFn>  profilerZoneHook{ nullptr };
 
-	// The next Isolated region's tag (16 bits, 0 skipped: a tag is reused
-	// only after 65535 regions, and a clash only widens what a wait helps with).
-	std::atomic<uint16_t>   nextIsolation{ 1 };
+	// The next Isolated region's tag (32 bits, 0 skipped). A tag comes round
+	// again only after 2^32 - 1 more regions: a region still live by then
+	// would share it with a new one, and each one's waits run the other's
+	// tasks.
+	std::atomic<uint32_t>   nextIsolation{ 1 };
 };
 
 // The two process-scope values:
@@ -766,7 +769,7 @@ static thread_local ThreadStats*    t_ThreadStats = nullptr;
 static thread_local ThreadDebug*    t_Debug = nullptr;
 // The Isolated region the calling thread is in (0: none). A running task's
 // thread is in that task's region, so its children inherit it.
-static thread_local uint16_t        t_Isolation = 0;
+static thread_local uint32_t        t_Isolation = 0;
 // The tasks the calling thread is inside (more than one when a wait inside a
 // task runs another while helping).
 static thread_local int             t_TaskDepth = 0;
@@ -839,7 +842,7 @@ static ThreadDebug* DebugRow(PoolState& P, WorkerCtx* ctx)
 
 // The region a wait on this thread is isolated to. None without workers:
 // nobody else could run the work outside it.
-static uint16_t ActiveIsolation(PoolState& P)
+static uint32_t ActiveIsolation(PoolState& P)
 {
 	return P.workerCount > 0 ? t_Isolation : 0;
 }
@@ -1800,7 +1803,7 @@ static uint32_t PopInjected(PoolState& P, Priority priority)
 }
 
 // Under injectMutex: an injected entry of this isolated region, or the end.
-static bool InjectedInRegion(PoolState& P, uint16_t region, int& priority, std::deque<uint32_t>::iterator& at)
+static bool InjectedInRegion(PoolState& P, uint32_t region, int& priority, std::deque<uint32_t>::iterator& at)
 {
 	for (priority = 0; priority < 3; priority++)
 	{
@@ -1815,7 +1818,7 @@ static bool InjectedInRegion(PoolState& P, uint16_t region, int& priority, std::
 // The oldest injected entry of an isolated region, High first: an isolated
 // wait finds its region's tasks here when they became runnable on a thread
 // outside it (see PushPool).
-static uint32_t PopInjectedInRegion(PoolState& P, uint16_t region)
+static uint32_t PopInjectedInRegion(PoolState& P, uint32_t region)
 {
 	if (P.injectSize.load(std::memory_order_seq_cst) <= 0)
 		return kNoSlot;
@@ -2011,7 +2014,7 @@ static void PushPool(PoolState& P, uint32_t entry, WorkerCtx* ctx)
 	// (its counter's last signal, or a limiter's unit handed on) goes to the
 	// injection queue, not that thread's deque: a wait isolated to the region
 	// never steals, so it could not take it from there.
-	const uint16_t region = P.workerCount > 0 ? Slot(P, entry & ~kGroupBit).isolation : 0;
+	const uint32_t region = P.workerCount > 0 ? Slot(P, entry & ~kGroupBit).isolation : 0;
 	if (ctx && region != 0 && region != t_Isolation)
 		ctx = nullptr;
 	if (ctx)
@@ -2163,7 +2166,7 @@ static uint32_t PrepareSlot(PoolState& P, const TaskDesc& desc, WorkerCtx* ctx)
 	t.signals = desc.signals;
 	assert(desc.priority <= Priority::Low && "priority out of range");
 	t.priority = desc.priority <= Priority::Low ? desc.priority : Priority::Normal; // it indexes the queues
-	t.owned = false; // byte 29 was part of the free-batch list
+	t.owned = false; // byte 16 was part of the free-batch list
 	t.isolation = t_Isolation; // a task belongs to the region it was submitted in
 	t.nameId = desc.nameId;
 	t.profilerTag = desc.profilerTag;
@@ -2662,7 +2665,7 @@ static size_t QueueGraphSet(PoolState& P, GraphState& g, uint32_t set, WorkerCtx
 	// add for the set, not one per node.
 	AddSubmitted(P, ctx, last - first);
 	const CounterHandle nodesLeft = g.nodesLeft;
-	const uint16_t isolation = t_Isolation; // a node belongs to the region it was queued in
+	const uint32_t isolation = t_Isolation; // a node belongs to the region it was queued in
 	for (uint32_t m = first; m < last; m++)
 	{
 		const uint32_t i = g.members[m];
@@ -3065,13 +3068,13 @@ namespace detail {
 
 // A region is just a tag on the thread: PrepareSlot stamps it on every task
 // submitted from here, and TryHelpIn reads it to filter what a wait may run.
-uint16_t BeginIsolation()
+uint32_t BeginIsolation()
 {
 	PoolState& P = ActivePool();
-	uint16_t region = P.nextIsolation.fetch_add(1, std::memory_order_relaxed);
+	uint32_t region = P.nextIsolation.fetch_add(1, std::memory_order_relaxed);
 	if (region == 0)
 		region = P.nextIsolation.fetch_add(1, std::memory_order_relaxed);
-	const uint16_t outer = t_Isolation;
+	const uint32_t outer = t_Isolation;
 	t_Isolation = region;
 	if constexpr (kThreadRecords)
 		if (ThreadDebug* debug = DebugRow(P, CurrentCtx(P)))
@@ -3079,7 +3082,7 @@ uint16_t BeginIsolation()
 	return outer;
 }
 
-void EndIsolation(uint16_t outer)
+void EndIsolation(uint32_t outer)
 {
 	t_Isolation = outer;
 	if constexpr (kThreadRecords)
@@ -3487,7 +3490,7 @@ int Count(CounterHandle h)
 }
 
 // Under q's lock: whether a wait in `region` (0: none) could run anything in q.
-static bool HasEntryInRegion(PoolState& P, const std::deque<uint32_t>& q, uint16_t region)
+static bool HasEntryInRegion(PoolState& P, const std::deque<uint32_t>& q, uint32_t region)
 {
 	if (region == 0)
 		return !q.empty();
@@ -3526,7 +3529,7 @@ static bool SleepOnCounter(PoolState& P, CounterState& c, CounterHandle h, bool 
 	bool inMain = false, inIdle = false;
 	DedicatedState* d = help ? CurrentDedicated() : nullptr;
 	bool inDedicated = false;
-	const uint16_t region = ActiveIsolation(P);
+	const uint32_t region = ActiveIsolation(P);
 	if (!ready && help && std::this_thread::get_id() == P.mainThreadId)
 	{
 		std::lock_guard<std::mutex> lock(P.mainMutex);
@@ -3602,7 +3605,7 @@ static bool SleepOnCounter(PoolState& P, CounterState& c, CounterHandle h, bool 
 	if (inIsolated)
 	{
 		std::lock_guard<std::mutex> lock(P.injectMutex);
-		std::erase(P.isolatedSleepers, std::pair<Waiter*, uint16_t>(&w, region));
+		std::erase(P.isolatedSleepers, std::pair<Waiter*, uint32_t>(&w, region));
 	}
 	return inIdle && !UnregisterIdle(P, w);
 }
@@ -3740,7 +3743,7 @@ static uint32_t PopFront(std::mutex& m, std::deque<uint32_t>& q)
 
 // The oldest entry of a locked queue that belongs to `region`. A linear scan:
 // main and dedicated queues are short, and only isolated waits come here.
-static uint32_t PopFrontInRegion(PoolState& P, std::mutex& m, std::deque<uint32_t>& q, uint16_t region)
+static uint32_t PopFrontInRegion(PoolState& P, std::mutex& m, std::deque<uint32_t>& q, uint32_t region)
 {
 	std::lock_guard<std::mutex> lock(m);
 	for (auto it = q.begin(); it != q.end(); ++it)
@@ -3758,7 +3761,7 @@ static uint32_t PopFrontInRegion(PoolState& P, std::mutex& m, std::deque<uint32_
 // The newest entry of this thread's own deques that belongs to `region`.
 // Entries of other regions it meets on the way go to the injection queue,
 // where the other workers take them: an isolated wait never runs them.
-static uint32_t PopOwnInRegion(PoolState& P, WorkerCtx& ctx, uint16_t region)
+static uint32_t PopOwnInRegion(PoolState& P, WorkerCtx& ctx, uint32_t region)
 {
 	// Until the deques are empty: the wait sleeps on its counter and the
 	// injection queue only, so a task of its region left here, below
@@ -3793,7 +3796,7 @@ static bool TryHelpIn(PoolState& P, bool markHelping, bool* poolWake)
 
 	WorkerCtx* ctx = CurrentCtx(P);
 	uint32_t slot = kNoSlot;
-	if (const uint16_t region = ActiveIsolation(P))
+	if (const uint32_t region = ActiveIsolation(P))
 	{
 		// An isolated wait: only this region's tasks, from this thread's own
 		// queues; never a steal.
@@ -3991,7 +3994,7 @@ static void RunSlot(PoolState& P, uint32_t slot, WorkerCtx* ctx)
 	const bool cancelled = counter && counter->cancelled.load(std::memory_order_acquire);
 	// The task runs in its own region (RunTaskFn catches everything, so the
 	// restore below always happens).
-	const uint16_t outerRegion = t_Isolation;
+	const uint32_t outerRegion = t_Isolation;
 	uint16_t* const outerLimiter = t_RunningLimiter;
 	uint32_t* const outerUnit = t_RunningUnit;
 	uint32_t unitIndex = kNoUnitIndex;
@@ -5318,7 +5321,7 @@ std::string TaskNameText(uint32_t nameId, TaskNameFn nameOf)
 	return "task#" + std::to_string(nameId);
 }
 
-std::string RegionText(uint16_t region)
+std::string RegionText(uint32_t region)
 {
 	return "r" + std::to_string(region);
 }
@@ -5330,7 +5333,7 @@ std::string TaskListText(const std::vector<DebugTask>& tasks, int total, TaskNam
 	struct Group
 	{
 		uint32_t nameId;
-		uint16_t region;
+		uint32_t region;
 		int      count;
 	};
 	std::vector<Group> groups;

@@ -377,7 +377,7 @@ Isolation).
 
 ### Isolation
 
-`Isolated(fn)` gives the calling thread a fresh 16-bit region tag for the
+`Isolated(fn)` gives the calling thread a fresh 32-bit region tag for the
 duration of `fn`. Every task records the tag of the thread that submitted
 it, and a thread running a task takes that task's tag, so a region's tasks
 and their descendants share it. A wait whose thread has a tag helps only
