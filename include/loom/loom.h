@@ -2081,6 +2081,7 @@ struct DebugThread
 	// The innermost WaitFor or TryWaitFor this thread is in, and for how long.
 	CounterHandle waitingOn = kInvalidCounter;
 	double        waitingSeconds = 0.0;
+	uint32_t      waitingRegion = 0; // the Isolated region that wait is in (0 none)
 	// The Isolated region it is in (0 none): a wait here runs only that
 	// region's tasks. Inside a task, the task's own region.
 	uint32_t      region = 0;

@@ -5049,6 +5049,36 @@ TEST_CASE("loom: debug dump — Isolated regions: who is in them, and their wait
 	}
 }
 
+TEST_CASE("loom: debug dump — a wait outside any region that runs a region's task is not called isolated")
+{
+	if (!ThreadRecords())
+		return;
+	loom::Pool pool(loom::PoolConfig{ .workerCount = 2 });
+	std::atomic<bool> captured{ false };
+	loom::ScopedCounter regionTask(1), plainTask(1);
+	std::thread([&] {
+		loom::Isolated([&] {
+			loom::Submit([&] { while (!captured) std::this_thread::yield(); },
+				loom::TaskDesc{ .affinity = loom::Affinity::MainThread, .signals = regionTask });
+		});
+	}).join();
+	loom::Submit([] {}, loom::TaskDesc{ .affinity = loom::Affinity::MainThread, .signals = plainTask }); // outside any region
+	loom::DebugState s;
+	std::thread capturer([&] {
+		s = CaptureWhen([](const loom::DebugState& st) { return !st.threads.empty() && st.threads[0].runningDepth > 0; });
+		captured = true;
+	});
+	loom::WaitFor(regionTask); // not isolated: it runs the region's task
+	capturer.join();
+	loom::WaitFor(plainTask);
+
+	REQUIRE(!s.threads.empty());
+	CHECK(s.threads[0].region != 0);       // the task it runs is the region's
+	CHECK(s.threads[0].waitingRegion == 0); // its wait is not
+	const std::string text = loom::FormatDebugState(s);
+	CHECK(text.find("hint: the main thread waits in") == std::string::npos);
+}
+
 TEST_CASE("loom: debug dump — without thread records, it says so and still shows counters, limiters and queues")
 {
 	if (ThreadRecords())
@@ -5090,6 +5120,8 @@ TEST_CASE("loom: debug dump — without thread records, it says so and still sho
 	CHECK(s.regions[0].threads.empty());
 	const std::string text = loom::FormatDebugState(s, &DumpTestName);
 	CHECK(text.find("built with LOOM_NO_THREAD_RECORDS") != std::string::npos);
+	CHECK(text.find("no thread in it") == std::string::npos); // not known without the records
+	CHECK(text.find("which threads are in it is not recorded") != std::string::npos);
 	CHECK(text.find("not recorded") != std::string::npos);
 	CHECK(text.find("2 waiting: 'draw' x2") != std::string::npos);
 	CHECK(text.find("1 queued for the main thread") != std::string::npos);
