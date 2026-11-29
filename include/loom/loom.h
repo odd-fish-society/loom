@@ -1250,7 +1250,9 @@ int WorkerCount(); // see Introspection below
 // about 256 KB go in rounds: each chunk of a round is reduced, the totals
 // are combined on the calling thread, then each chunk is scanned from its
 // offset while the round is still in the cache. A range of under two chunks
-// is scanned serially. Exceptions propagate as in ParallelFor.
+// is scanned serially, and so is one into an output whose iterators give a
+// proxy rather than a reference (a vector<bool>). `op` is called from
+// several threads at once. Exceptions propagate as in ParallelFor.
 namespace detail {
 template <bool Inclusive, typename InIt, typename OutIt, typename T, typename Op>
 void ParallelScan(InIt first, InIt last, OutIt out, T init, Op& op)
@@ -1277,7 +1279,9 @@ void ParallelScan(InIt first, InIt last, OutIt out, T init, Op& op)
 	// Chunks of about 256 KB of input, fixed by the length alone.
 	using V = std::iter_value_t<InIt>;
 	const size_t chunkSize = std::max<size_t>(1024, (256u << 10) / std::max<size_t>(1, sizeof(V)));
-	if (n < 2 * chunkSize)
+	// Serially into an output of proxies (a vector<bool>): neighbouring
+	// elements share words, so two threads must not write them.
+	if (n < 2 * chunkSize || !std::is_reference_v<std::iter_reference_t<OutIt>>)
 	{
 		scanRange(0, n, std::move(init));
 		return;
@@ -1346,8 +1350,11 @@ void ParallelExclusiveScan(InIt first, InIt last, OutIt out, T init, Op op = {})
 // exception once they have. As after std::sort (which sorts the small
 // pieces), the range then holds valid elements in no particular order: a
 // throw inside std::sort can leave one value copied over another. Nothing
-// is leaked or destroyed twice. Ranges of 2^31 elements or more are sorted
-// by std::sort.
+// is leaked or destroyed twice. Ranges of 2^31 - 1 elements or more are
+// sorted by std::sort, and so are ranges whose iterators give a proxy
+// rather than a reference (a vector<bool>, whose elements share words, so
+// two threads must not write neighbours). comp is called from several
+// threads at once, and must be a strict weak order as std::sort requires.
 namespace detail {
 
 template <typename Comp>
@@ -1608,7 +1615,7 @@ void ParallelSort(It first, It last, Comp comp = {})
 {
 	const size_t n = (size_t)(last - first);
 	const size_t leaf = std::max<size_t>(2048, n / 512); // from the length alone: the order never depends on the pool
-	if (n <= leaf || n >= (size_t)INT32_MAX)
+	if (n <= leaf || n >= (size_t)INT32_MAX || !std::is_reference_v<std::iter_reference_t<It>>)
 	{
 		std::sort(first, last, comp);
 		return;

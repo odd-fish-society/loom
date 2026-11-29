@@ -5928,6 +5928,24 @@ TEST_CASE("loom: header templates — a plain function, a bool result, an unmova
 	CHECK(count == 64);
 }
 
+TEST_CASE("loom: header templates — vector<bool> sorts and scans write one word from one thread")
+{
+	// Neighbouring bits share a word: two threads writing them race (seen
+	// with ThreadSanitizer). Past 2M elements the sort's chunks split words.
+	loom::Pool pool(loom::PoolConfig{ .workerCount = 3 });
+	std::vector<bool> bits(3000001);
+	for (size_t i = 0; i < bits.size(); i++)
+		bits[i] = (i * 2654435761u) % 3 == 0;
+	const size_t ones = (size_t)std::count(bits.begin(), bits.end(), true);
+	loom::ParallelSort(bits.begin(), bits.end());
+	CHECK(std::is_sorted(bits.begin(), bits.end()));
+	CHECK((size_t)std::count(bits.begin(), bits.end(), true) == ones);
+	std::vector<bool> seen(bits.size());
+	loom::ParallelInclusiveScan(bits.begin(), bits.end(), seen.begin(), false, [](bool a, bool b) { return a || b; });
+	CHECK(seen.front() == bits.front());
+	CHECK(seen.back());
+}
+
 TEST_CASE("loom: Pipeline — a main-thread serial stage takes one item per task, not the whole stream")
 {
 	struct Item { int v = 0; };
