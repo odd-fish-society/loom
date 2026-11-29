@@ -4439,18 +4439,21 @@ static void DedicatedLoop(PoolState& P, DedicatedState& d)
 			continue;
 		}
 		uint32_t slot = PopFront(d.mutex, d.queue);
+		// Read once: the unregister may set it between two reads, and then
+		// a pool wake would be neither passed on nor used.
+		const bool stopping = d.stop.load(std::memory_order_acquire);
 		// Woken for pool work but taking its own first: pass that wake on
 		// before running it (it may be long, or block), as a helper does.
 		if (slot != kNoSlot && poolWake && HasPoolWork(P))
 			WakeForWork(P, 1);
 		// Woken for pool work it will not take (it is being unregistered):
 		// pass the wake on, or a waiter that could run the work sleeps on.
-		if (slot == kNoSlot && poolWake && d.stop.load(std::memory_order_acquire) && HasPoolWork(P))
+		if (slot == kNoSlot && poolWake && stopping && HasPoolWork(P))
 			WakeForWork(P, 1);
 		poolWake = false;
 		// A thread being unregistered takes no more pool work: it only
 		// finishes what was submitted to it.
-		if (slot == kNoSlot && steals && !d.stop.load(std::memory_order_acquire))
+		if (slot == kNoSlot && steals && !stopping)
 			slot = StealOnce(P, nullptr);
 		if (slot != kNoSlot)
 		{
