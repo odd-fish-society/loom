@@ -2038,8 +2038,9 @@ PoolSnapshot SnapshotPool();
 // ---- Debug dump ---------------------------------------------------------------
 // Why does a wait not return? CaptureDebugState records what every pool
 // thread (and the main thread) is running or waiting on, every live counter
-// with the tasks waiting for it and the threads asleep on it, and every
-// limiter with the tasks waiting for a unit. DebugDump formats that as text.
+// with the tasks waiting for it and the threads asleep on it, every limiter
+// with the tasks waiting for a unit, and the Isolated regions threads are in
+// with the tasks queued in each. DebugDump formats that as text.
 //
 // Call it from any thread while the pool lives: a watchdog thread, after a
 // TryWaitFor timed out, or from a debugger. It takes each lock briefly and,
@@ -2050,13 +2051,16 @@ PoolSnapshot SnapshotPool();
 // Tasks are known by their TaskDesc::nameId; pass a TaskNameFn (the
 // profiler's name table) to print names instead of ids. The text shows a
 // counter as c<index>.<generation> and a limiter as l<index>.<generation>,
-// and threads by their CurrentThreadIndex in brackets.
+// threads by their CurrentThreadIndex in brackets, and an Isolated region as
+// r<number>: each Isolated call is a region of its own, numbered as it
+// begins. With no workers a region does not isolate, and none is shown.
 struct DebugTask
 {
 	uint32_t      nameId   = 0;
 	Priority      priority = Priority::Normal;
 	Affinity      affinity = Affinity::AnyWorker;
 	LimiterHandle limiter  = kInvalidLimiter;
+	uint16_t      region   = 0; // the Isolated region it was submitted in (0 none)
 };
 
 struct DebugThread
@@ -2075,6 +2079,9 @@ struct DebugThread
 	// The innermost WaitFor or TryWaitFor this thread is in, and for how long.
 	CounterHandle waitingOn = kInvalidCounter;
 	double        waitingSeconds = 0.0;
+	// The Isolated region it is in (0 none): a wait here runs only that
+	// region's tasks. Inside a task, the task's own region.
+	uint16_t      region = 0;
 };
 
 struct DebugCounter
@@ -2099,11 +2106,25 @@ struct DebugLimiter
 	int      waitingTotal = 0;
 };
 
+// An Isolated region that a thread is in or that has tasks queued. Only the
+// queues read under a lock are counted: a worker's own deque is not, so a
+// region's tasks queued there are missing. The counts are queue entries: the
+// tasks of one Submit of a span may share an entry.
+struct DebugRegion
+{
+	uint16_t         region = 0;
+	std::vector<int> threads;         // thread indices in the region now
+	int              mainQueued = 0;  // in the main thread's queue
+	int              dedicatedQueued = 0; // in the dedicated threads' queues
+	int              sharedQueued = 0;    // in the queue the workers share
+};
+
 struct DebugState
 {
 	std::vector<DebugThread>  threads; // the main thread first
 	std::vector<DebugCounter> counters;
 	std::vector<DebugLimiter> limiters;
+	std::vector<DebugRegion>  regions; // in order of region number
 	int liveTasks = 0;
 	int queueDepth = 0;     // in the AnyWorker queues (every priority)
 	int highQueueDepth = 0;

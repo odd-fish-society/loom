@@ -557,6 +557,14 @@ it still shows up asleep on the counter it waits for.
 tables under their table locks, and each live entry under its own lock: the
 tasks waiting for a counter or for a limiter are listed in a lock
 they cannot leave without, so their slots are stable while it reads them.
+Each thread's record also holds the Isolated region it is in, set where
+`t_Isolation` changes (entering and leaving `Isolated`, and around each
+task), and each listed task carries the region it was submitted in. The
+queues kept under a lock (the main thread's, each dedicated thread's and
+the shared injection queue) are walked under it to count their entries by
+region; a worker's own deque is lock-free and only its owner may walk it,
+so its entries are not counted. Without workers a region does not isolate,
+so the capture shows none.
 Every lock is taken with a try-lock that gives up after about two
 milliseconds and marks that part busy, so a capture never hangs on a thread
 stuck holding a lock. Nothing is frozen while it reads; it is a picture
@@ -565,8 +573,9 @@ taken piece by piece.
 `FormatDebugState` prints the capture and adds hints for what it can
 recognise: something waits but nothing runs or is queued (a missing
 `Signal` or `Submit`), main-thread tasks queued while the main thread
-neither waits nor pumps, and a task holding a limiter's unit that waits
-while tasks of that limiter wait for a unit.
+neither waits nor pumps, main-thread tasks from outside the region the
+main thread waits in (which that wait never runs), and a task holding a
+limiter's unit that waits while tasks of that limiter wait for a unit.
 
 ## Shutdown
 

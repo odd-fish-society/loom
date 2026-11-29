@@ -559,6 +559,7 @@ struct alignas(64) ThreadDebug
 	std::atomic<uint16_t>      runningLimiter{ 0 }; // the limiter's index + 1, as in the slot
 	std::atomic<CounterHandle> waitingOn{ kInvalidCounter };
 	std::atomic<int64_t>       waitingSince{ 0 };   // steady_clock ticks
+	std::atomic<uint16_t>      region{ 0 };         // t_Isolation
 	// Whether the thread's innermost activity is running a task (not a wait
 	// inside one): Shutdown's drain counts a running task as progress.
 	std::atomic<bool>          inTask{ false };
@@ -3035,12 +3036,17 @@ uint16_t BeginIsolation()
 		region = P.nextIsolation.fetch_add(1, std::memory_order_relaxed);
 	const uint16_t outer = t_Isolation;
 	t_Isolation = region;
+	if (ThreadDebug* debug = DebugRow(P, CurrentCtx(P)))
+		debug->region.store(region, std::memory_order_relaxed);
 	return outer;
 }
 
 void EndIsolation(uint16_t outer)
 {
 	t_Isolation = outer;
+	if (PoolState* P = s_ActivePool.load(std::memory_order_acquire))
+		if (ThreadDebug* debug = DebugRow(*P, CurrentCtx(*P)))
+			debug->region.store(outer, std::memory_order_relaxed);
 }
 
 // The waits the calling thread is inside, innermost included (WaitUntil
@@ -3959,6 +3965,7 @@ static void RunSlot(PoolState& P, uint32_t slot, WorkerCtx* ctx)
 		debug->runningName.store(nameId, std::memory_order_relaxed);
 		debug->runningSignals.store(signals, std::memory_order_relaxed);
 		debug->runningLimiter.store(limiter, std::memory_order_relaxed);
+		debug->region.store(t.isolation, std::memory_order_relaxed);
 		debug->running.store(debug->running.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
 	}
 	const bool outerInTask = debug ? debug->inTask.load(std::memory_order_relaxed) : false;
@@ -3975,6 +3982,7 @@ static void RunSlot(PoolState& P, uint32_t slot, WorkerCtx* ctx)
 		debug->runningName.store(outerName, std::memory_order_relaxed);
 		debug->runningSignals.store(outerSignals, std::memory_order_relaxed);
 		debug->runningLimiter.store(outerDebugLimiter, std::memory_order_relaxed);
+		debug->region.store(outerRegion, std::memory_order_relaxed);
 		debug->tasksRun.store(debug->tasksRun.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
 	}
 	t_Isolation = outerRegion;
@@ -5031,7 +5039,28 @@ static DebugTask DebugTaskOf(PoolState& P, uint32_t slot)
 	task.priority = t.priority;
 	task.affinity = t.affinity;
 	task.limiter = LimiterOfTag(P, t.limiter);
+	task.region = P.workerCount > 0 ? t.isolation : 0; // without workers nothing isolates
 	return task;
+}
+
+// The capture's entry for a region, made on first sight.
+static DebugRegion& DebugRegionOf(DebugState& s, uint16_t region)
+{
+	for (DebugRegion& r : s.regions)
+		if (r.region == region)
+			return r;
+	DebugRegion& r = s.regions.emplace_back();
+	r.region = region;
+	return r;
+}
+
+// Under the queue's lock: counts its entries by region into the capture.
+// `group` masks the group bit the shared queue's entries may carry.
+static void CountQueuedRegions(PoolState& P, const std::deque<uint32_t>& q, uint32_t group, DebugState& s, int DebugRegion::*field)
+{
+	for (const uint32_t entry : q)
+		if (const uint16_t region = Slot(P, entry & ~group).isolation; region != 0)
+			DebugRegionOf(s, region).*field += 1;
 }
 
 static void ReadThreadDebug(PoolState& P, const ThreadDebug& d, int64_t now, DebugThread& out)
@@ -5044,6 +5073,7 @@ static void ReadThreadDebug(PoolState& P, const ThreadDebug& d, int64_t now, Deb
 		out.runningSignals = d.runningSignals.load(std::memory_order_relaxed);
 		out.runningLimiter = LimiterOfTag(P, d.runningLimiter.load(std::memory_order_relaxed));
 	}
+	out.region = P.workerCount > 0 ? d.region.load(std::memory_order_relaxed) : 0;
 	out.waitingOn = d.waitingOn.load(std::memory_order_relaxed);
 	if (out.waitingOn != kInvalidCounter)
 	{
@@ -5093,6 +5123,8 @@ DebugState CaptureDebugState()
 					continue;
 				}
 				depth = (int)d->queue.size();
+				if (P.workerCount > 0)
+					CountQueuedRegions(P, d->queue, 0, s, &DebugRegion::dedicatedQueued);
 			}
 			const int index = d->threadIndex.load(std::memory_order_relaxed);
 			for (DebugThread& t : s.threads)
@@ -5165,9 +5197,25 @@ DebugState CaptureDebugState()
 	if (std::unique_lock<std::mutex> mainLock = LockBriefly(P.mainMutex); mainLock.owns_lock())
 	{
 		s.mainQueueDepth = (int)P.mainQueue.size();
+		if (P.workerCount > 0)
+			CountQueuedRegions(P, P.mainQueue, 0, s, &DebugRegion::mainQueued);
 	}
 	else
 		s.busy = true;
+	if (P.workerCount > 0)
+	{
+		if (std::unique_lock<std::mutex> injectLock = LockBriefly(P.injectMutex); injectLock.owns_lock())
+		{
+			for (const auto& q : P.injectQueue)
+				CountQueuedRegions(P, q, kGroupBit, s, &DebugRegion::sharedQueued);
+		}
+		else
+			s.busy = true;
+		for (const DebugThread& t : s.threads)
+			if (t.region != 0)
+				DebugRegionOf(s, t.region).threads.push_back(t.index);
+		std::sort(s.regions.begin(), s.regions.end(), [](const DebugRegion& a, const DebugRegion& b) { return a.region < b.region; });
+	}
 	return s;
 }
 
@@ -5221,26 +5269,40 @@ std::string TaskNameText(uint32_t nameId, TaskNameFn nameOf)
 	return "task#" + std::to_string(nameId);
 }
 
-// "'draw' x3, task#17 x2": tasks grouped by name, in order of first appearance.
+std::string RegionText(uint16_t region)
+{
+	return "r" + std::to_string(region);
+}
+
+// "'draw' x3, task#17 x2 in r4": tasks grouped by name and region, in order
+// of first appearance.
 std::string TaskListText(const std::vector<DebugTask>& tasks, int total, TaskNameFn nameOf)
 {
-	std::vector<std::pair<uint32_t, int>> groups;
+	struct Group
+	{
+		uint32_t nameId;
+		uint16_t region;
+		int      count;
+	};
+	std::vector<Group> groups;
 	for (const DebugTask& t : tasks)
 	{
-		auto it = std::find_if(groups.begin(), groups.end(), [&](const auto& g) { return g.first == t.nameId; });
+		auto it = std::find_if(groups.begin(), groups.end(), [&](const Group& g) { return g.nameId == t.nameId && g.region == t.region; });
 		if (it == groups.end())
-			groups.push_back({ t.nameId, 1 });
+			groups.push_back({ t.nameId, t.region, 1 });
 		else
-			it->second++;
+			it->count++;
 	}
 	std::string text;
 	for (size_t i = 0; i < groups.size() && i < 8; i++)
 	{
 		if (!text.empty())
 			text += ", ";
-		text += TaskNameText(groups[i].first, nameOf);
-		if (groups[i].second > 1)
-			text += " x" + std::to_string(groups[i].second);
+		text += TaskNameText(groups[i].nameId, nameOf);
+		if (groups[i].count > 1)
+			text += " x" + std::to_string(groups[i].count);
+		if (groups[i].region != 0)
+			text += " in " + RegionText(groups[i].region);
 	}
 	if (groups.size() > 8 || total > (int)tasks.size())
 		text += ", ...";
@@ -5287,6 +5349,8 @@ std::string FormatDebugState(const DebugState& s, TaskNameFn nameOf)
 		}
 		if (what.empty())
 			what = "idle";
+		if (t.region != 0)
+			what += "; in " + RegionText(t.region);
 		out.Line("  [%d] %s: %s; ran %s", t.index, t.name.c_str(), what.c_str(), Plural((long long)t.tasksRun, "task").c_str());
 		if (t.queueDepth > 0)
 			out.Line("; %d queued for it", t.queueDepth);
@@ -5326,6 +5390,26 @@ std::string FormatDebugState(const DebugState& s, TaskNameFn nameOf)
 		}
 	}
 
+	if (!s.regions.empty())
+	{
+		out.Line("regions (the queued counts leave out the workers' own deques):\n");
+		for (const DebugRegion& r : s.regions)
+		{
+			std::string text;
+			for (int index : r.threads)
+				text += (text.empty() ? "[" : ", [") + std::to_string(index) + "]";
+			text = text.empty() ? "no thread in it" : text + " in it";
+			auto add = [&](int n, const char* where) {
+				if (n > 0)
+					text += "; " + std::to_string(n) + " queued " + where;
+			};
+			add(r.mainQueued, "for the main thread");
+			add(r.dedicatedQueued, "for dedicated threads");
+			add(r.sharedQueued, "in the shared queue");
+			out.Line("  %s: %s\n", RegionText(r.region).c_str(), text.c_str());
+		}
+	}
+
 	// The common ways a wait never returns that the capture can see. A
 	// thread outside the pool shows up only asleep on a counter.
 	for (const DebugCounter& c : s.counters)
@@ -5334,6 +5418,20 @@ std::string FormatDebugState(const DebugState& s, TaskNameFn nameOf)
 		out.Line("hint: nothing is running or queued, so the counters waited on are waiting for a Signal or a Submit that has not happened\n");
 	if (s.mainQueueDepth > 0 && mainThread && mainThread->waitingOn == kInvalidCounter && mainThread->runningDepth == 0)
 		out.Line("hint: main-thread tasks are queued; they run only while the main thread waits (helping) or calls PumpMainThreadTasks\n");
+	if (mainThread && mainThread->region != 0 && mainThread->waitingOn != kInvalidCounter && s.mainQueueDepth > 0)
+	{
+		int inside = 0;
+		for (const DebugRegion& r : s.regions)
+			if (r.region == mainThread->region)
+				inside = r.mainQueued;
+		if (s.mainQueueDepth > inside)
+		{
+			const std::string r = RegionText(mainThread->region);
+			const int n = s.mainQueueDepth - inside;
+			out.Line("hint: the main thread waits in %s, which runs only %s's tasks; %d main-thread %s from outside %s %s only once it waits or pumps outside the region\n",
+				r.c_str(), r.c_str(), n, n == 1 ? "task" : "tasks", r.c_str(), n == 1 ? "runs" : "run");
+		}
+	}
 	for (const DebugLimiter& l : s.limiters)
 	{
 		if (l.held < l.limit || l.waitingTotal == 0)

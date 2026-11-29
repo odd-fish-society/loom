@@ -4880,6 +4880,84 @@ TEST_CASE("loom: debug dump — hints for a missing signal, unpumped main work a
 	}
 }
 
+TEST_CASE("loom: debug dump — Isolated regions: who is in them, and their waiting and queued tasks")
+{
+	{
+		loom::Pool pool(loom::PoolConfig{ .workerCount = 2 });
+		// A main-thread task from outside any region, and one queued from a
+		// region on a thread outside the pool: both wait for a later pump.
+		loom::ScopedCounter outsideMain(1), otherMain(1);
+		loom::Submit([] {}, loom::TaskDesc{ .affinity = loom::Affinity::MainThread, .signals = outsideMain });
+		std::thread other([&] {
+			loom::Isolated([&] { loom::Submit([] {}, loom::TaskDesc{ .affinity = loom::Affinity::MainThread, .signals = otherMain }); });
+		});
+		other.join();
+
+		loom::ScopedCounter gate(1), done(2), release(1);
+		loom::DebugState s;
+		std::thread capturer([&] {
+			s = CaptureWhen([&](const loom::DebugState& st) {
+				const loom::DebugCounter* g = FindCounter(st, gate.Get());
+				return !st.threads.empty() && st.threads.front().region != 0 && st.threads.front().waitingOn == release.Get() && g && g->waitingTotal == 2;
+			});
+			loom::Signal(gate);
+			loom::Signal(release);
+		});
+		loom::Isolated([&] {
+			for (int i = 0; i < 2; i++)
+				loom::Submit([] {}, loom::TaskDesc{ .signals = done, .waitsFor = gate, .nameId = 11 });
+			loom::WaitFor(release); // in the region: the main-thread tasks above stay queued
+			loom::WaitFor(done);
+		});
+		capturer.join();
+
+		REQUIRE(!s.threads.empty());
+		const loom::DebugThread& m = s.threads.front();
+		REQUIRE(m.isMain);
+		const uint16_t region = m.region;
+		CHECK(region != 0);
+		const loom::DebugCounter* g = FindCounter(s, gate.Get());
+		REQUIRE(g);
+		REQUIRE(g->waiting.size() == 2);
+		CHECK(g->waiting[0].region == region);
+		CHECK(s.mainQueueDepth == 2);
+		REQUIRE(s.regions.size() == 2); // the other thread's region, then the main thread's
+		const loom::DebugRegion& otherRegion = s.regions[0];
+		const loom::DebugRegion& mainRegion = s.regions[1];
+		CHECK(otherRegion.region < mainRegion.region);
+		CHECK(otherRegion.threads.empty()); // a thread outside the pool has no record
+		CHECK(otherRegion.mainQueued == 1);
+		CHECK(mainRegion.region == region);
+		CHECK(mainRegion.threads == std::vector<int>{ m.index });
+		CHECK(mainRegion.mainQueued == 0);
+
+		const std::string r = "r" + std::to_string(region);
+		const std::string text = loom::FormatDebugState(s, &DumpTestName);
+		CHECK(text.find("; in " + r + "; ran") != std::string::npos);
+		CHECK(text.find("2 waiting: 'draw' x2 in " + r) != std::string::npos);
+		CHECK(text.find("  r" + std::to_string(otherRegion.region) + ": no thread in it; 1 queued for the main thread") != std::string::npos);
+		CHECK(text.find("  " + r + ": [" + std::to_string(m.index) + "] in it") != std::string::npos);
+		CHECK(text.find("hint: the main thread waits in " + r + ", which runs only " + r + "'s tasks; 2 main-thread tasks from outside " + r + " run only once") != std::string::npos);
+
+		// Out of the region the main thread's wait runs them.
+		loom::WaitFor(outsideMain);
+		loom::WaitFor(otherMain);
+		const loom::DebugState after = loom::CaptureDebugState();
+		CHECK(after.threads.front().region == 0);
+		CHECK(after.regions.empty());
+		CHECK(loom::FormatDebugState(after).find("regions") == std::string::npos);
+	}
+	{
+		// No workers: a region does not isolate, and none is shown.
+		loom::Pool pool(loom::PoolConfig{ .workerCount = 0 });
+		loom::DebugState inside;
+		loom::Isolated([&] { inside = loom::CaptureDebugState(); });
+		REQUIRE(!inside.threads.empty());
+		CHECK(inside.threads.front().region == 0);
+		CHECK(inside.regions.empty());
+	}
+}
+
 TEST_CASE("loom: debug dump — main thread waits and nested tasks, no pool, capture under load")
 {
 	CHECK(loom::CaptureDebugState().threads.empty()); // no pool

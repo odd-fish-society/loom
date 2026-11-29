@@ -194,8 +194,9 @@ counter and limiter is doing.
   zones.
 - **Debug dump** (`DebugDump`, `CaptureDebugState`): when a wait does not
   return, what each thread is running and waiting on, every live counter
-  with the tasks waiting for it and who sleeps on it, and every limiter's
-  waiting tasks, with hints for the common mistakes.
+  with the tasks waiting for it and who sleeps on it, every limiter's
+  waiting tasks, and the Isolated regions threads wait in with the tasks
+  queued in each, with hints for the common mistakes.
 
 The rules that keep this safe (no helping while holding a lock, no blocking
 IO on workers, no ambient thread-local assumptions) are in
