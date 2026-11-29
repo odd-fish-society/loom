@@ -209,10 +209,17 @@ void Submit(std::span<const TaskDesc>);
 // The first two never allocate. A stored callable is destroyed once the task
 // has run, or when it is skipped because its counter was cancelled.
 namespace detail {
-// Copies `size` bytes from `data` into the task slot's inline storage and
 // Ends the program, saying what went wrong ("loom: <what>" on stderr), in
 // every build: for misuse the header itself catches.
 [[noreturn]] void Misuse(const char* what) noexcept;
+// Calls call(arg) and returns what it threw, or null. Built once, with loom
+// itself: whether a callable's exception is caught depends on how the
+// library was built, never on the file that includes this header. (A
+// template that caught in its own body would have one body with exceptions
+// and another without, and a program mixing the two would get one of them
+// everywhere a type instantiates it the same, chosen by the linker.)
+std::exception_ptr Catching(void (*call)(void*), void* arg);
+// Copies `size` bytes from `data` into the task slot's inline storage and
 // enqueues a task that calls `trampoline` with the slot's storage pointer.
 void SubmitInlineRaw(const void* data, size_t size, void (*trampoline)(void*), const TaskDesc& opts);
 // Enqueues a task that owns a callable. With `relocate`, the callable is
@@ -512,14 +519,12 @@ namespace detail {
 		std::conditional_t<std::is_void_v<T>, NoValue, std::optional<T>> value;
 	};
 
-	// Calls fn, with the input's value unless it is void, into `out`.
+	// Calls fn, with the input's value unless it is void, into `out`; what
+	// it throws becomes out's error (through Catching, the same in every build).
 	template <typename U, typename G, typename... In>
 	void RunInto(FutureState<U>& out, G& fn, In&... in)
 	{
-#if defined(__cpp_exceptions)
-		try
-		{
-#endif
+		auto call = [&] {
 			if constexpr (std::is_void_v<U>)
 				fn(in...);
 			else if constexpr (std::is_move_constructible_v<U>)
@@ -536,13 +541,9 @@ namespace detail {
 				};
 				out.value.emplace(Make{ fn, std::tuple<In&...>(in...) });
 			}
-#if defined(__cpp_exceptions)
-		}
-		catch (...)
-		{
-			out.error = std::current_exception();
-		}
-#endif
+		};
+		if (std::exception_ptr error = Catching([](void* p) { (*static_cast<decltype(call)*>(p))(); }, std::addressof(call)))
+			out.error = std::move(error);
 	}
 
 	template <typename T, typename F>
@@ -1367,75 +1368,90 @@ struct SortJob
 };
 
 template <typename It, typename Comp>
-void SortTask(SortJob<Comp>& job, It first, It last, int depth)
+void SortTask(SortJob<Comp>& job, It first, It last, int depth);
+
+// A sort piece's work: splits [first, last) and sorts it, signalling each
+// part once it is in place. `first` and `last` follow what is left, so when
+// comp throws, SortTask counts out the rest.
+template <typename It, typename Comp>
+void SortSplit(SortJob<Comp>& job, It& first, It& last, int depth)
 {
 	Comp& comp = *job.comp;
-#if defined(__cpp_exceptions)
-	try
+	for (;;)
 	{
-#endif
-		for (;;)
+		const size_t n = (size_t)(last - first);
+		if (n <= job.leaf || depth <= 0 || job.failed.load(std::memory_order_relaxed))
 		{
-			const size_t n = (size_t)(last - first);
-			if (n <= job.leaf || depth <= 0 || job.failed.load(std::memory_order_relaxed))
-			{
-				if (!job.failed.load(std::memory_order_relaxed))
-					std::sort(first, last, comp);
-				first = last; // nothing left of this piece, should Signal be what throws
-				Signal(job.done, (int)n);
-				return;
-			}
-			depth--;
-			// The median of the first, middle and last element, moved to the front.
-			It a = first, b = first + (std::ptrdiff_t)(n / 2), c = last - 1;
-			if (comp(*b, *a)) std::swap(a, b);
-			if (comp(*c, *b)) { std::swap(b, c); if (comp(*b, *a)) std::swap(a, b); }
-			if (b != first) // like std::sort, never an element with itself
-				std::iter_swap(first, b);
-			const auto& pivot = *first; // not moved: the partitions below start after it
-			const It lessEnd = std::partition(first + 1, last, [&](const auto& x) { return comp(x, pivot); });
-			const It equalEnd = std::partition(lessEnd, last, [&](const auto& x) { return !comp(pivot, x); });
-			if (lessEnd - 1 != first)
-				std::iter_swap(first, lessEnd - 1); // the pivot joins the equal ones
-			const It lessLast = lessEnd - 1;
-			// [first, lessLast) < pivot <= [lessLast, equalEnd) <= pivot < [equalEnd, last)
-			const bool lessLarger = (lessLast - first) >= (last - equalEnd);
-			const It bigFirst = lessLarger ? first : equalEnd, bigLast = lessLarger ? lessLast : last;
-			const It smallFirst = lessLarger ? equalEnd : first, smallLast = lessLarger ? last : lessLast;
-			if (bigLast - bigFirst > 0)
-			{
-				// Deep in waits, the same split on this thread: the result is
-				// the same whichever thread sorts a piece.
-				if (job.inlined)
-					SortTask(job, bigFirst, bigLast, depth);
-				else
-					Submit([&job, bigFirst, bigLast, depth] { SortTask(job, bigFirst, bigLast, depth); });
-			}
-			// The equal run is in place; the smaller part is split on here, so
-			// this loop at least halves its piece each time.
-			const int placed = (int)(equalEnd - lessLast);
-			first = smallFirst;
-			last = smallLast;
-			if (last - first == 0)
-			{
-				Signal(job.done, placed); // may be the last: the job may be gone after it
-				return;
-			}
-			Signal(job.done, placed); // not the last: this piece's elements are still counted
+			if (!job.failed.load(std::memory_order_relaxed))
+				std::sort(first, last, comp);
+			first = last; // nothing left of this piece, should Signal be what throws
+			Signal(job.done, (int)n);
+			return;
 		}
-#if defined(__cpp_exceptions)
+		depth--;
+		// The median of the first, middle and last element, moved to the front.
+		It a = first, b = first + (std::ptrdiff_t)(n / 2), c = last - 1;
+		if (comp(*b, *a)) std::swap(a, b);
+		if (comp(*c, *b)) { std::swap(b, c); if (comp(*b, *a)) std::swap(a, b); }
+		if (b != first) // like std::sort, never an element with itself
+			std::iter_swap(first, b);
+		const auto& pivot = *first; // not moved: the partitions below start after it
+		const It lessEnd = std::partition(first + 1, last, [&](const auto& x) { return comp(x, pivot); });
+		const It equalEnd = std::partition(lessEnd, last, [&](const auto& x) { return !comp(pivot, x); });
+		if (lessEnd - 1 != first)
+			std::iter_swap(first, lessEnd - 1); // the pivot joins the equal ones
+		const It lessLast = lessEnd - 1;
+		// [first, lessLast) < pivot <= [lessLast, equalEnd) <= pivot < [equalEnd, last)
+		const bool lessLarger = (lessLast - first) >= (last - equalEnd);
+		const It bigFirst = lessLarger ? first : equalEnd, bigLast = lessLarger ? lessLast : last;
+		const It smallFirst = lessLarger ? equalEnd : first, smallLast = lessLarger ? last : lessLast;
+		if (bigLast - bigFirst > 0)
+		{
+			// Deep in waits, the same split on this thread: the result is
+			// the same whichever thread sorts a piece.
+			if (job.inlined)
+				SortTask(job, bigFirst, bigLast, depth);
+			else
+				Submit([&job, bigFirst, bigLast, depth] { SortTask(job, bigFirst, bigLast, depth); });
+		}
+		// The equal run is in place; the smaller part is split on here, so
+		// this loop at least halves its piece each time.
+		const int placed = (int)(equalEnd - lessLast);
+		first = smallFirst;
+		last = smallLast;
+		if (last - first == 0)
+		{
+			Signal(job.done, placed); // may be the last: the job may be gone after it
+			return;
+		}
+		Signal(job.done, placed); // not the last: this piece's elements are still counted
 	}
-	catch (...)
+}
+
+template <typename It, typename Comp>
+void SortTask(SortJob<Comp>& job, It first, It last, int depth)
+{
+	struct Piece
+	{
+		SortJob<Comp>& job;
+		It& first;
+		It& last;
+		int depth;
+	};
+	Piece piece{ job, first, last, depth };
+	if (std::exception_ptr error = Catching([](void* p) {
+			Piece& s = *static_cast<Piece*>(p);
+			SortSplit(s.job, s.first, s.last, s.depth);
+		}, std::addressof(piece)))
 	{
 		if (!job.errorTaken.exchange(true, std::memory_order_acq_rel))
-			job.error = std::current_exception();
+			job.error = std::move(error);
 		job.failed.store(true, std::memory_order_relaxed);
 	}
-	// Out of the handler first: the waiter may take the exception and drop
-	// it as soon as this signal lets it go.
+	// After the error is stored: the waiter may take it as soon as this
+	// signal lets it go.
 	if (last - first > 0)
 		Signal(job.done, (int)(last - first)); // this piece's elements, never to be placed now
-#endif
 }
 
 // Sorts the pieces [bounds[k], bounds[k+1]) of [first, ...) in parallel and waits.
@@ -1452,10 +1468,7 @@ void SortPieces(It first, const size_t* bounds, size_t pieces, Comp& comp, int d
 	ScopedCounter done((int)n);
 	job.done = done.Get();
 	size_t k = 0;
-#if defined(__cpp_exceptions)
-	try
-#endif
-	{
+	auto queue = [&] {
 		for (; k < pieces; k++)
 		{
 			const It b = first + (std::ptrdiff_t)bounds[k], e = first + (std::ptrdiff_t)bounds[k + 1];
@@ -1467,22 +1480,18 @@ void SortPieces(It first, const size_t* bounds, size_t pieces, Comp& comp, int d
 					Submit([&job, b, e, depth] { SortTask(job, b, e, depth); }); // may allocate (a large iterator)
 			}
 		}
-	}
-#if defined(__cpp_exceptions)
-	catch (...)
+	};
+	if (std::exception_ptr error = Catching([](void* p) { (*static_cast<decltype(queue)*>(p))(); }, std::addressof(queue)))
 	{
 		// The pieces already queued run on `job`: count the rest out and
 		// let those finish before it goes.
 		Signal(done, (int)(bounds[pieces] - bounds[k]));
 		WaitFor(done, Help::BlockOnly);
-		throw;
+		std::rethrow_exception(error);
 	}
-#endif
 	WaitFor(done);
-#if defined(__cpp_exceptions)
 	if (job.error)
 		std::rethrow_exception(job.error);
-#endif
 }
 
 // A sample sort, for a large range: the elements are moved into buckets
@@ -1588,20 +1597,23 @@ void SampleSort(It first, size_t n, Comp& comp, int depth, size_t leaf)
 			}, TaskDesc{ .signals = moved.Get() });
 		WaitFor(moved);
 	};
-#if defined(__cpp_exceptions)
-	try
+	struct Pieces
 	{
-		SortPieces(buf, bounds.data(), buckets, comp, depth, leaf);
-	}
-	catch (...)
-	{
-		moveBack(); // every buffered element back in the range, the buffer destroyed
-		throw;
-	}
-#else
-	SortPieces(buf, bounds.data(), buckets, comp, depth, leaf);
-#endif
-	moveBack();
+		T* buf;
+		const size_t* bounds;
+		size_t buckets;
+		Comp& comp;
+		int depth;
+		size_t leaf;
+	};
+	Pieces pieces{ buf, bounds.data(), buckets, comp, depth, leaf };
+	const std::exception_ptr error = Catching([](void* p) {
+		Pieces& s = *static_cast<Pieces*>(p);
+		SortPieces(s.buf, s.bounds, s.buckets, s.comp, s.depth, s.leaf);
+	}, std::addressof(pieces));
+	moveBack(); // every buffered element back in the range, the buffer destroyed
+	if (error)
+		std::rethrow_exception(error);
 }
 } // namespace detail
 

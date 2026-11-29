@@ -76,6 +76,23 @@ static inline void CpuRelax()
 
 namespace detail {
 void Misuse(const char* what) noexcept { Fatal(what); }
+
+std::exception_ptr Catching(void (*call)(void*), void* arg)
+{
+#if defined(__cpp_exceptions)
+	try
+	{
+		call(arg);
+	}
+	catch (...)
+	{
+		return std::current_exception();
+	}
+#else
+	call(arg);
+#endif
+	return nullptr;
+}
 } // namespace detail
 
 // Allocation failure where loom cannot back out: in the middle of making a
