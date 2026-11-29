@@ -4754,6 +4754,13 @@ namespace {
 		return nullptr;
 	}
 
+	// Whether this loom records what each thread runs and waits on (not
+	// with LOOM_NO_THREAD_RECORDS): the tests of those records skip without.
+	bool ThreadRecords()
+	{
+		return loom::CaptureDebugState().threadRecords;
+	}
+
 	const loom::DebugThread* FindRunning(const loom::DebugState& s, uint32_t nameId)
 	{
 		for (const loom::DebugThread& t : s.threads)
@@ -4765,6 +4772,8 @@ namespace {
 
 TEST_CASE("loom: debug dump — a stuck wait, the tasks waiting for it and who sleeps on it")
 {
+	if (!ThreadRecords())
+		return; // built without the thread records these read
 	loom::Pool pool(loom::PoolConfig{ .workerCount = 2 });
 	CHECK(loom::CaptureDebugState().threads.front().isMain);
 
@@ -4826,6 +4835,8 @@ TEST_CASE("loom: debug dump — a stuck wait, the tasks waiting for it and who s
 
 TEST_CASE("loom: debug dump — hints for a missing signal, unpumped main work and a limiter waiting on itself")
 {
+	if (!ThreadRecords())
+		return; // built without the thread records these read
 	loom::Pool pool(loom::PoolConfig{ .workerCount = 2 });
 	{
 		// Nobody will signal this: only a thread outside the pool waits.
@@ -4882,6 +4893,8 @@ TEST_CASE("loom: debug dump — hints for a missing signal, unpumped main work a
 
 TEST_CASE("loom: debug dump — Isolated regions: who is in them, and their waiting and queued tasks")
 {
+	if (!ThreadRecords())
+		return; // built without the thread records these read
 	{
 		loom::Pool pool(loom::PoolConfig{ .workerCount = 2 });
 		// A main-thread task from outside any region, and one queued from a
@@ -4958,10 +4971,63 @@ TEST_CASE("loom: debug dump — Isolated regions: who is in them, and their wait
 	}
 }
 
+TEST_CASE("loom: debug dump — without thread records, it says so and still shows counters, limiters and queues")
+{
+	if (ThreadRecords())
+		return; // a build with records: the tests above cover it
+	loom::Pool pool(loom::PoolConfig{ .workerCount = 2 });
+	loom::ScopedCounter gate(1), done(2), onMain(1), otherMain(1), release(1);
+	for (int i = 0; i < 2; i++)
+		loom::Submit([] {}, loom::TaskDesc{ .signals = done, .waitsFor = gate, .nameId = 11 });
+	loom::Submit([] {}, loom::TaskDesc{ .affinity = loom::Affinity::MainThread, .signals = onMain });
+	std::thread other([&] {
+		loom::Isolated([&] { loom::Submit([] {}, loom::TaskDesc{ .affinity = loom::Affinity::MainThread, .signals = otherMain }); });
+	});
+	other.join();
+	loom::DebugState s;
+	std::thread capturer([&] {
+		s = CaptureWhen([&](const loom::DebugState& st) {
+			const loom::DebugCounter* r = FindCounter(st, release.Get());
+			return r && !r->sleepers.empty();
+		});
+		loom::Signal(release);
+	});
+	loom::Isolated([&] { loom::WaitFor(release); });
+	capturer.join();
+
+	CHECK(!s.threadRecords);
+	REQUIRE(!s.threads.empty());
+	for (const loom::DebugThread& t : s.threads)
+	{
+		CHECK(t.runningDepth == 0);
+		CHECK(t.waitingOn == loom::kInvalidCounter);
+		CHECK(t.region == 0);
+	}
+	const loom::DebugCounter* g = FindCounter(s, gate.Get());
+	REQUIRE(g);
+	CHECK(g->waitingTotal == 2);
+	CHECK(s.mainQueueDepth == 2);
+	REQUIRE(s.regions.size() == 1); // the other thread's, from the queue; no thread lists
+	CHECK(s.regions[0].mainQueued == 1);
+	CHECK(s.regions[0].threads.empty());
+	const std::string text = loom::FormatDebugState(s, &DumpTestName);
+	CHECK(text.find("built with LOOM_NO_THREAD_RECORDS") != std::string::npos);
+	CHECK(text.find("not recorded") != std::string::npos);
+	CHECK(text.find("2 waiting: 'draw' x2") != std::string::npos);
+	CHECK(text.find("1 queued for the main thread") != std::string::npos);
+	CHECK(text.find("hint: main-thread tasks are queued") == std::string::npos); // it cannot tell whether the main thread waits
+
+	loom::Signal(gate);
+	loom::WaitFor(done);
+	loom::WaitFor(onMain);
+	loom::WaitFor(otherMain);
+}
+
 TEST_CASE("loom: debug dump — main thread waits and nested tasks, no pool, capture under load")
 {
 	CHECK(loom::CaptureDebugState().threads.empty()); // no pool
 	CHECK(loom::DebugDump().find("0 tasks live") != std::string::npos);
+	if (ThreadRecords())
 	{
 		// No workers: the main thread runs everything, inside its own wait.
 		loom::Pool pool(loom::PoolConfig{ .workerCount = 0 });

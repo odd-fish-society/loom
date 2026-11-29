@@ -29,6 +29,10 @@ endif()
 # Sleep on a mutex and condition variable instead of a futex, as non-Linux
 # builds do: lets that path be tested on Linux.
 option(LOOM_NO_FUTEX "Use the portable sleep instead of the Linux futex" OFF)
+# What each thread runs, waits on and is isolated in, kept for the debug
+# dump: a few relaxed stores per task and a clock read per wait. OFF builds
+# loom without them (LOOM_NO_THREAD_RECORDS) for a leaner shipping build.
+option(LOOM_THREAD_RECORDS "Record each thread's task, wait and region for the debug dump" ON)
 option(LOOM_BUILD_TESTS "Build the suite, the stress test and the benchmark" ${PROJECT_IS_TOP_LEVEL})
 option(LOOM_INSTALL "Install the library, headers and CMake package" ${PROJECT_IS_TOP_LEVEL})
 
@@ -43,6 +47,9 @@ function(loom_add_library name)
     target_link_libraries(${name} PUBLIC Threads::Threads)
     if(LOOM_NO_FUTEX)
         target_compile_definitions(${name} PRIVATE LOOM_NO_FUTEX)
+    endif()
+    if(NOT LOOM_THREAD_RECORDS)
+        target_compile_definitions(${name} PRIVATE LOOM_NO_THREAD_RECORDS)
     endif()
     if(LOOM_SANITIZE_FLAGS)
         target_compile_options(${name} PUBLIC ${LOOM_SANITIZE_FLAGS})

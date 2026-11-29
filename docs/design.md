@@ -549,7 +549,12 @@ doing on a cache line of its own: the innermost task it runs (name id,
 counter, limiter unit), how many tasks it is inside, and the innermost wait
 with the time it began. Only that thread writes it, with relaxed stores; a
 task run while helping saves the outer values and puts them back. That is a
-few stores per task and one clock read per wait. A thread outside the pool
+few stores per task and one clock read per wait. A build with
+`LOOM_NO_THREAD_RECORDS` (CMake `LOOM_THREAD_RECORDS=OFF`) leaves those out,
+keeping only the two fields the Shutdown drain reads to see progress
+(`tasksRun`, and whether the thread is inside a task rather than a wait);
+the capture says so (`DebugState::threadRecords`), and the hints that need
+a thread's record are not given. A thread outside the pool
 has no record, but each sleeper notes its thread index in its `Waiter`, so
 it still shows up asleep on the counter it waits for.
 

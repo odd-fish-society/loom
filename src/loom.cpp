@@ -546,6 +546,17 @@ struct alignas(64) WorkerCtx
 	int           deferredCount = 0;
 };
 
+// Whether each thread records the task it runs, the wait it is in and its
+// Isolated region for the debug dump (a few relaxed stores per task, a clock
+// read per wait). LOOM_NO_THREAD_RECORDS leaves them out: the dump then shows
+// the counters, limiters and queues but not what each thread is doing. The
+// Shutdown drain's progress fields (tasksRun, inTask) are kept either way.
+#if defined(LOOM_NO_THREAD_RECORDS)
+static constexpr bool kThreadRecords = false;
+#else
+static constexpr bool kThreadRecords = true;
+#endif
+
 // What a thread is doing, for CaptureDebugState: written only by its own
 // thread with relaxed stores, on a line of its own, and read by whoever
 // captures. A task run inside a helping wait saves the outer values and
@@ -3036,17 +3047,19 @@ uint16_t BeginIsolation()
 		region = P.nextIsolation.fetch_add(1, std::memory_order_relaxed);
 	const uint16_t outer = t_Isolation;
 	t_Isolation = region;
-	if (ThreadDebug* debug = DebugRow(P, CurrentCtx(P)))
-		debug->region.store(region, std::memory_order_relaxed);
+	if constexpr (kThreadRecords)
+		if (ThreadDebug* debug = DebugRow(P, CurrentCtx(P)))
+			debug->region.store(region, std::memory_order_relaxed);
 	return outer;
 }
 
 void EndIsolation(uint16_t outer)
 {
 	t_Isolation = outer;
-	if (PoolState* P = s_ActivePool.load(std::memory_order_acquire))
-		if (ThreadDebug* debug = DebugRow(*P, CurrentCtx(*P)))
-			debug->region.store(outer, std::memory_order_relaxed);
+	if constexpr (kThreadRecords)
+		if (PoolState* P = s_ActivePool.load(std::memory_order_acquire))
+			if (ThreadDebug* debug = DebugRow(*P, CurrentCtx(*P)))
+				debug->region.store(outer, std::memory_order_relaxed);
 }
 
 // The waits the calling thread is inside, innermost included (WaitUntil
@@ -3595,10 +3608,13 @@ static bool WaitUntil(CounterHandle h, Help help, Deadline deadline)
 	{
 		outerInTask = debug->inTask.load(std::memory_order_relaxed);
 		debug->inTask.store(false, std::memory_order_relaxed);
-		outerWait = debug->waitingOn.load(std::memory_order_relaxed);
-		outerSince = debug->waitingSince.load(std::memory_order_relaxed);
-		debug->waitingSince.store(std::chrono::steady_clock::now().time_since_epoch().count(), std::memory_order_relaxed);
-		debug->waitingOn.store(h, std::memory_order_relaxed);
+		if constexpr (kThreadRecords)
+		{
+			outerWait = debug->waitingOn.load(std::memory_order_relaxed);
+			outerSince = debug->waitingSince.load(std::memory_order_relaxed);
+			debug->waitingSince.store(std::chrono::steady_clock::now().time_since_epoch().count(), std::memory_order_relaxed);
+			debug->waitingOn.store(h, std::memory_order_relaxed);
+		}
 	}
 	// Untimed, until zero: Shutdown drains before it stops anything, so a
 	// wait never needs to give up early.
@@ -3643,8 +3659,11 @@ static bool WaitUntil(CounterHandle h, Help help, Deadline deadline)
 	MarkProfilerState(P, threadIndex, t_HelpingWaits > 0 ? 1 : 2); // wait over: back to the helped task it is inside, or done
 	if (debug)
 	{
-		debug->waitingOn.store(outerWait, std::memory_order_relaxed);
-		debug->waitingSince.store(outerSince, std::memory_order_relaxed);
+		if constexpr (kThreadRecords)
+		{
+			debug->waitingOn.store(outerWait, std::memory_order_relaxed);
+			debug->waitingSince.store(outerSince, std::memory_order_relaxed);
+		}
 		debug->inTask.store(outerInTask, std::memory_order_relaxed);
 	}
 #if defined(__cpp_exceptions)
@@ -3957,7 +3976,7 @@ static void RunSlot(PoolState& P, uint32_t slot, WorkerCtx* ctx)
 	uint32_t outerName = 0;
 	CounterHandle outerSignals = kInvalidCounter;
 	uint16_t outerDebugLimiter = 0;
-	if (debug)
+	if (kThreadRecords && debug)
 	{
 		outerName = debug->runningName.load(std::memory_order_relaxed);
 		outerSignals = debug->runningSignals.load(std::memory_order_relaxed);
@@ -3978,11 +3997,14 @@ static void RunSlot(PoolState& P, uint32_t slot, WorkerCtx* ctx)
 	if (debug)
 	{
 		debug->inTask.store(outerInTask, std::memory_order_relaxed);
-		debug->running.store(debug->running.load(std::memory_order_relaxed) - 1, std::memory_order_relaxed);
-		debug->runningName.store(outerName, std::memory_order_relaxed);
-		debug->runningSignals.store(outerSignals, std::memory_order_relaxed);
-		debug->runningLimiter.store(outerDebugLimiter, std::memory_order_relaxed);
-		debug->region.store(outerRegion, std::memory_order_relaxed);
+		if constexpr (kThreadRecords)
+		{
+			debug->running.store(debug->running.load(std::memory_order_relaxed) - 1, std::memory_order_relaxed);
+			debug->runningName.store(outerName, std::memory_order_relaxed);
+			debug->runningSignals.store(outerSignals, std::memory_order_relaxed);
+			debug->runningLimiter.store(outerDebugLimiter, std::memory_order_relaxed);
+			debug->region.store(outerRegion, std::memory_order_relaxed);
+		}
 		debug->tasksRun.store(debug->tasksRun.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
 	}
 	t_Isolation = outerRegion;
@@ -5085,6 +5107,7 @@ static void ReadThreadDebug(PoolState& P, const ThreadDebug& d, int64_t now, Deb
 DebugState CaptureDebugState()
 {
 	DebugState s;
+	s.threadRecords = kThreadRecords;
 	PoolState* pool = s_ActivePool.load(std::memory_order_acquire);
 	if (!pool)
 		return s;
@@ -5317,7 +5340,7 @@ std::string FormatDebugState(const DebugState& s, TaskNameFn nameOf)
 	out.Line("loom: %s live; queued %d (high %d, low %d), for the main thread %d%s\n", Plural(s.liveTasks, "task").c_str(),
 		s.queueDepth, s.highQueueDepth, s.lowQueueDepth, s.mainQueueDepth, s.busy ? "; some tables were busy and are missing" : "");
 
-	out.Line("threads:\n");
+	out.Line(s.threadRecords ? "threads:\n" : "threads (this loom is built with LOOM_NO_THREAD_RECORDS, so what each one runs and waits on is not recorded):\n");
 	bool anyRunning = false, anyWaiting = false, dedicatedQueued = false;
 	const DebugThread* mainThread = nullptr;
 	for (const DebugThread& t : s.threads)
@@ -5348,7 +5371,7 @@ std::string FormatDebugState(const DebugState& s, TaskNameFn nameOf)
 				what = buf;
 		}
 		if (what.empty())
-			what = "idle";
+			what = s.threadRecords ? "idle" : "not recorded";
 		if (t.region != 0)
 			what += "; in " + RegionText(t.region);
 		out.Line("  [%d] %s: %s; ran %s", t.index, t.name.c_str(), what.c_str(), Plural((long long)t.tasksRun, "task").c_str());
@@ -5414,9 +5437,9 @@ std::string FormatDebugState(const DebugState& s, TaskNameFn nameOf)
 	// thread outside the pool shows up only asleep on a counter.
 	for (const DebugCounter& c : s.counters)
 		anyWaiting = anyWaiting || !c.sleepers.empty();
-	if (anyWaiting && !anyRunning && s.queueDepth == 0 && s.mainQueueDepth == 0 && !dedicatedQueued)
+	if (s.threadRecords && anyWaiting && !anyRunning && s.queueDepth == 0 && s.mainQueueDepth == 0 && !dedicatedQueued)
 		out.Line("hint: nothing is running or queued, so the counters waited on are waiting for a Signal or a Submit that has not happened\n");
-	if (s.mainQueueDepth > 0 && mainThread && mainThread->waitingOn == kInvalidCounter && mainThread->runningDepth == 0)
+	if (s.threadRecords && s.mainQueueDepth > 0 && mainThread && mainThread->waitingOn == kInvalidCounter && mainThread->runningDepth == 0)
 		out.Line("hint: main-thread tasks are queued; they run only while the main thread waits (helping) or calls PumpMainThreadTasks\n");
 	if (mainThread && mainThread->region != 0 && mainThread->waitingOn != kInvalidCounter && s.mainQueueDepth > 0)
 	{

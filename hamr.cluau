@@ -30,6 +30,7 @@ const configs: { Config } = {
 	{ name = "gcc-debug", cxx = gcc, type = "Debug", flags = {}, fuzz = 600, tier = "fast" },
 	{ name = "clang-release", cxx = clang, type = "Release", flags = {}, fuzz = 1000, tier = "fast" },
 	{ name = "gcc-release-no-futex", cxx = gcc, type = "Release", flags = { "-DLOOM_NO_FUTEX=ON" }, fuzz = 1000, tier = "nightly" },
+	{ name = "gcc-release-no-records", cxx = gcc, type = "Release", flags = { "-DLOOM_THREAD_RECORDS=OFF" }, fuzz = 1000, tier = "nightly" },
 	{ name = "asan", cxx = gcc, type = "RelWithDebInfo", flags = { "-DLOOM_SANITIZE=address" }, fuzz = 500, tier = "nightly", sanitizer = "address" },
 	{ name = "ubsan", cxx = gcc, type = "RelWithDebInfo", flags = { "-DLOOM_SANITIZE=undefined" }, fuzz = 500, tier = "nightly", sanitizer = "undefined" },
 	{ name = "tsan", cxx = gcc, type = "RelWithDebInfo", flags = { "-DLOOM_SANITIZE=thread" }, fuzz = 200, tier = "nightly", sanitizer = "thread" },

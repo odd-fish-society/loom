@@ -7,8 +7,8 @@ loom keeps three kinds of branch.
   only moves forward to a `dev` commit that CI has passed, so CI does not
   run on `main` again.
 - **`dev`** is where work gathers between releases. Every push to it runs
-  the Linux workflow: GCC in Debug and Release, with the portable sleep and
-  under each sanitizer, Clang in Release, the allocation-failure sweeps, a
+  the Linux workflow: GCC in Debug and Release, with the portable sleep,
+  without thread records and under each sanitizer, Clang in Release, the allocation-failure sweeps, a
   minute of the stress test, a batch of fuzzer programs (new seeds on each
   run), the no-exceptions build and the installed package.
 - **Streams**, `stream/<name>`, are where a feature or a fix is built. Each

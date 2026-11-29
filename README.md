@@ -243,6 +243,14 @@ being wrong.
 sanitizer; under TSAN run the suite with
 `TSAN_OPTIONS=suppressions=tests/tsan.supp`.
 
+`-DLOOM_THREAD_RECORDS=OFF` (the define `LOOM_NO_THREAD_RECORDS`, for a
+build that compiles `src/loom.cpp` itself) leaves out what each thread
+records for the debug dump: the task it runs, the wait it is in and its
+Isolated region. That saves a few stores per task and a clock read per
+wait, a few percent of the smallest task's cost. The dump then still shows
+every counter and limiter with the tasks waiting on them, and the queues,
+but not what each thread is doing. It is on by default.
+
 A host project uses loom in one of three ways, and links `loom::loom` in
 the first two:
 
@@ -270,14 +278,15 @@ lets code build against more than one release:
 The configurations the CI checks also run locally as a
 [hamr](https://github.com/odd-fish-society/hamr) suite, `hamr.cluau`: `hamr run` builds
 and tests the GCC release and debug builds and a Clang release, and
-`hamr run --tier nightly` adds the portable sleep, the three sanitizers,
+`hamr run --tier nightly` adds the portable sleep, a build without thread
+records, the three sanitizers,
 the no-exceptions embedding and the installed package. Each build lives in
 its own `build-hamr-<name>` directory, and the report times every test
 case. `hamr list` shows each step's budget and recent times.
 
 Linux is supported, and every push to `dev` is built and tested there (the
-Linux badge above): GCC in Debug and Release, with the portable sleep and
-under each sanitizer, and Clang in Release. A release on `main` is a commit that passed there first. Windows and macOS are not supported yet: the thread naming, the OS
+Linux badge above): GCC in Debug and Release, with the portable sleep,
+without thread records and under each sanitizer, and Clang in Release. A release on `main` is a commit that passed there first. Windows and macOS are not supported yet: the thread naming, the OS
 thread id and the stack walk used by parking are Linux and POSIX calls
 today.
 

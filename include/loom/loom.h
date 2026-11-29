@@ -2131,6 +2131,11 @@ struct DebugState
 	int lowQueueDepth = 0;
 	int mainQueueDepth = 0; // waiting for the main thread to pump or wait
 	bool busy = false;    // some table could not be read at all
+	// False when loom was built with LOOM_NO_THREAD_RECORDS (CMake:
+	// LOOM_THREAD_RECORDS=OFF), which leaves out what each thread is
+	// running, waiting on and isolated in: those DebugThread fields stay
+	// empty, and so do the regions' thread lists.
+	bool threadRecords = true;
 };
 
 using TaskNameFn = const char* (*)(uint32_t nameId);

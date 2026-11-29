@@ -33,6 +33,7 @@ jobs:
           - { name: gcc release,          cxx: g++,     type: Release,        fuzz: 1000 }
           - { name: gcc debug,            cxx: g++,     type: Debug,          fuzz: 600 }
           - { name: gcc release no-futex, cxx: g++,     type: Release,        fuzz: 1000, flags: -DLOOM_NO_FUTEX=ON }
+          - { name: gcc release no-records, cxx: g++,   type: Release,        fuzz: 1000, flags: -DLOOM_THREAD_RECORDS=OFF }
           - { name: clang release,        cxx: clang++, type: Release,        fuzz: 1000 }
           - { name: address sanitizer,    cxx: g++,     type: RelWithDebInfo, fuzz: 500,  flags: -DLOOM_SANITIZE=address }
           - { name: ub sanitizer,         cxx: g++,     type: RelWithDebInfo, fuzz: 500,  flags: -DLOOM_SANITIZE=undefined }
