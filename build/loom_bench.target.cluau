@@ -1,0 +1,5 @@
+target "loom_bench" {
+    platforms = { "linux" },
+    enable_plugins = { "loom_bench", "loom" },
+    link = { "loom_bench/bench" },
+}

@@ -1,0 +1,17 @@
+// loom_bench: the benchmark.
+
+const flags = require "build/flags"
+
+plugin "loom_bench" {
+    enabled_by_default = false,
+    public_deps = { "loom" },
+}
+
+module "bench" {
+    sources = { "../../bench/loom_bench.cpp" },
+    deps = {
+        private = { "loom/loom" },
+    },
+    flags = flags.flags,
+    cpp_std = "c++20",
+}

@@ -1,0 +1,18 @@
+// loom_faults: allocation failure at every point of loom's calls. Its own binary,
+// since it replaces the global operator new.
+
+const flags = require "build/flags"
+
+plugin "loom_faults" {
+    enabled_by_default = false,
+    public_deps = { "loom", "doctest" },
+}
+
+module "faults" {
+    sources = { "../../tests/faults.cpp" },
+    deps = {
+        private = { "loom/loom", "doctest/doctest" },
+    },
+    flags = flags.flags,
+    cpp_std = "c++20",
+}

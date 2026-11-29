@@ -1,0 +1,5 @@
+target "loom_tests" {
+    platforms = { "linux" },
+    enable_plugins = { "loom_tests", "doctest" },
+    link = { "loom_tests/tests" },
+}

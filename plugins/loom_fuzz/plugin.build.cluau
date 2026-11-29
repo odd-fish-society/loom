@@ -1,0 +1,18 @@
+// loom_fuzz: random programs checked against a model of loom's contract
+// (tests/fuzz/fuzz.py runs many seeds and shrinks a failure).
+
+const flags = require "build/flags"
+
+plugin "loom_fuzz" {
+    enabled_by_default = false,
+    public_deps = { "loom" },
+}
+
+module "fuzz" {
+    sources = { "../../tests/fuzz/fuzz.cpp" },
+    deps = {
+        private = { "loom/loom" },
+    },
+    flags = flags.flags,
+    cpp_std = "c++20",
+}

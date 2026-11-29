@@ -1,0 +1,17 @@
+// loom_stress: the stress test.
+
+const flags = require "build/flags"
+
+plugin "loom_stress" {
+    enabled_by_default = false,
+    public_deps = { "loom" },
+}
+
+module "stress" {
+    sources = { "../../tests/stress.cpp" },
+    deps = {
+        private = { "loom/loom" },
+    },
+    flags = flags.flags,
+    cpp_std = "c++20",
+}

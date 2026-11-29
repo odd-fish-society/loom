@@ -1,0 +1,18 @@
+// The suite's header for a host that runs loom's cases in its own test
+// binary (`loom_suite/suite`: include "loom/LoomTests.h" after doctest's
+// main). A plugin of its own, so that only a target with doctest enabled
+// needs it.
+
+plugin "loom_suite" {
+    enabled_by_default = false,
+    public_deps = { "loom", "doctest" },
+}
+
+module "suite" {
+    sources = {},
+    public_includes = { "../../tests" },
+    deps = {
+        public = { "loom/loom", "doctest/doctest" },
+    },
+    cpp_std = "c++20",
+}

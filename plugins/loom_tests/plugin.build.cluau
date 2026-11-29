@@ -1,0 +1,32 @@
+// The suite (loom_tests). Each of loom's binaries is a plugin of its own,
+// since Kiln links a plugin's modules together.
+
+const flags = require "build/flags"
+
+plugin "loom_tests" {
+    enabled_by_default = false,
+    public_deps = { "doctest" },
+}
+
+// A second copy of the library with test hooks: callbacks at a few points
+// inside loom where a test needs to widen a race to see it. Only the suite
+// links it, so the library everything else links never has them.
+module "loom_test_hooks" {
+    sources = glob("../../src/*.cpp"),
+    public_includes = { "../../include" },
+    private_defines = flags.defines,
+    public_defines = { "LOOM_TEST_HOOKS" },
+    flags = flags.flags,
+    public_link_flags = flags.link_flags,
+    cpp_std = "c++20",
+}
+
+module "tests" {
+    sources = { "../../tests/main.cpp" },
+    private_includes = { "../../tests" },
+    deps = {
+        private = { "loom_tests/loom_test_hooks", "doctest/doctest" },
+    },
+    flags = flags.flags,
+    cpp_std = "c++20",
+}

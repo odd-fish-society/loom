@@ -1,0 +1,11 @@
+// doctest, the suite's test framework: the copy in tests/third_party
+// (included as <doctest/doctest.h>).
+
+plugin "doctest" {
+    enabled_by_default = false,
+}
+
+c_library "doctest" {
+    sources = {},
+    public_includes = { "../../tests/third_party" },
+}

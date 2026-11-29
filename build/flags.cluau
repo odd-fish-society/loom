@@ -1,0 +1,54 @@
+// The compile and link flags and defines of loom's own code, by config and
+// feature.
+//
+//   release, dev, shipping   no sanitizer
+//   dev-asan, dev-ubsan, dev-tsan, dev-asan-ubsan   the sanitizers they name
+//
+// Features (`--feature name=1`):
+//   werror              warnings are errors (what CI builds with)
+//   no_futex            sleep on a mutex and condition variable instead of
+//                       the Linux futex, as non-Linux builds do
+//   no_thread_records   leave out what each thread runs, waits on and is
+//                       isolated in (the debug dump's records)
+
+let conf = config.config
+let features = config.features
+
+let sanitize: { string } =
+    (conf == "dev-asan" && { "-fsanitize=address", "-fno-omit-frame-pointer" })
+    || (conf == "dev-tsan" && { "-fsanitize=thread" })
+    || (conf == "dev-ubsan" && { "-fsanitize=undefined", "-fno-sanitize-recover=undefined" })
+    || (conf == "dev-asan-ubsan" && { "-fsanitize=address", "-fsanitize=undefined", "-fno-sanitize-recover=undefined", "-fno-omit-frame-pointer" })
+    || {}
+
+let flags: { string } = {}
+for (_, f in ipairs(sanitize)) {
+    table.insert(flags, f)
+}
+table.insert(flags, "-Wall")
+table.insert(flags, "-Wextra")
+if (features.werror == "1") {
+    table.insert(flags, "-Werror")
+}
+
+let link_flags: { string } =
+    (conf == "dev-asan" && { "-fsanitize=address" })
+    || (conf == "dev-tsan" && { "-fsanitize=thread" })
+    || (conf == "dev-ubsan" && { "-fsanitize=undefined" })
+    || (conf == "dev-asan-ubsan" && { "-fsanitize=address", "-fsanitize=undefined" })
+    || {}
+
+// The library's own options, private to the library.
+let defines: { string } = {}
+if (features.no_futex == "1") {
+    table.insert(defines, "LOOM_NO_FUTEX")
+}
+if (features.no_thread_records == "1") {
+    table.insert(defines, "LOOM_NO_THREAD_RECORDS")
+}
+
+return {
+    flags = flags,
+    link_flags = link_flags,
+    defines = defines,
+}

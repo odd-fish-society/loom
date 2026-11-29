@@ -1,0 +1,5 @@
+target "loom_fuzz" {
+    platforms = { "linux" },
+    enable_plugins = { "loom_fuzz", "loom" },
+    link = { "loom_fuzz/fuzz" },
+}

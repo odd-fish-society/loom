@@ -1,17 +1,21 @@
 // loom's suite for hamr (github.com/odd-fish-society/hamr): `hamr run` here.
 //
-// The configurations the CI checks, each built in its own build-hamr-<name>
-// directory: the suite (every test case's time from doctest's JUnit
-// report), the allocation-failure sweeps, a batch of fuzzer programs and a
-// stress run. The fast tier is the release and debug builds
-// with GCC and a Clang release; the nightly tier adds the portable sleep,
-// the three sanitizers, the no-exceptions embedding and the installed
-// package.
+// The configurations the CI checks: the suite (every test case's time from
+// doctest's JUnit report), the allocation-failure sweeps, a batch of fuzzer
+// programs and a stress run. Each is built with Kiln (the binaries are copied
+// into build-kiln-<name>/, since Kiln writes every build of a config to one
+// bin folder) or, with `--set builder=cmake`, with CMake in
+// build-hamr-<name>/. The fast tier is the release and debug builds with GCC
+// and a Clang release; the nightly tier adds the portable sleep, no thread
+// records, the three sanitizers, the no-exceptions embedding and the
+// installed package (those two are CMake's).
 //
 //     hamr run                      the fast tier
 //     hamr run --tier nightly       every configuration
+//     hamr run --set builder=cmake  built with CMake
 //     hamr run --set stress=60      a longer stress run
 //     hamr run --set fuzzfrom=5000  the fuzzer's programs from another seed
+//     hamr run --set kiln=<path>    another Kiln binary (default: kiln on PATH)
 
 const hamr = require("@hamr")
 type Context = hamr.Context
@@ -21,35 +25,67 @@ const gcc = suite:var("gcc", "g++")
 const clang = suite:var("clang", "clang++")
 const stress = suite:var("stress", "10")
 const fuzzFrom = tonumber(suite:var("fuzzfrom", "1")) or 1
+const builder = suite:var("builder", "kiln")
+const kiln = suite:var("kiln", "kiln")
 
-// fuzz: how many of the fuzzer's programs a run checks.
-type Config = { name: string, cxx: string, type: string, flags: { string }, tier: string, fuzz: number, sanitizer: string? }
+// fuzz: how many of the fuzzer's programs a run checks. type and flags are
+// CMake's; config, features and clang are Kiln's.
+type Config = { name: string, cxx: string, type: string, flags: { string }, tier: string, fuzz: number, sanitizer: string?,
+	config: string, features: { string }?, clang: boolean? }
 
 const configs: { Config } = {
-	{ name = "gcc-release", cxx = gcc, type = "Release", flags = {}, fuzz = 1000, tier = "fast" },
-	{ name = "gcc-debug", cxx = gcc, type = "Debug", flags = {}, fuzz = 600, tier = "fast" },
-	{ name = "clang-release", cxx = clang, type = "Release", flags = {}, fuzz = 1000, tier = "fast" },
-	{ name = "gcc-release-no-futex", cxx = gcc, type = "Release", flags = { "-DLOOM_NO_FUTEX=ON" }, fuzz = 1000, tier = "nightly" },
-	{ name = "gcc-release-no-records", cxx = gcc, type = "Release", flags = { "-DLOOM_THREAD_RECORDS=OFF" }, fuzz = 1000, tier = "nightly" },
-	{ name = "asan", cxx = gcc, type = "RelWithDebInfo", flags = { "-DLOOM_SANITIZE=address" }, fuzz = 500, tier = "nightly", sanitizer = "address" },
-	{ name = "ubsan", cxx = gcc, type = "RelWithDebInfo", flags = { "-DLOOM_SANITIZE=undefined" }, fuzz = 500, tier = "nightly", sanitizer = "undefined" },
-	{ name = "tsan", cxx = gcc, type = "RelWithDebInfo", flags = { "-DLOOM_SANITIZE=thread" }, fuzz = 200, tier = "nightly", sanitizer = "thread" },
-	{ name = "tsan-no-futex", cxx = gcc, type = "RelWithDebInfo", flags = { "-DLOOM_SANITIZE=thread", "-DLOOM_NO_FUTEX=ON" }, fuzz = 200, tier = "nightly", sanitizer = "thread" },
+	{ name = "gcc-release", cxx = gcc, type = "Release", flags = {}, fuzz = 1000, tier = "fast", config = "release" },
+	{ name = "gcc-debug", cxx = gcc, type = "Debug", flags = {}, fuzz = 600, tier = "fast", config = "dev" },
+	{ name = "clang-release", cxx = clang, type = "Release", flags = {}, fuzz = 1000, tier = "fast", config = "release", clang = true },
+	{ name = "gcc-release-no-futex", cxx = gcc, type = "Release", flags = { "-DLOOM_NO_FUTEX=ON" }, fuzz = 1000, tier = "nightly", config = "release", features = { "no_futex=1" } },
+	{ name = "gcc-release-no-records", cxx = gcc, type = "Release", flags = { "-DLOOM_THREAD_RECORDS=OFF" }, fuzz = 1000, tier = "nightly", config = "release", features = { "no_thread_records=1" } },
+	{ name = "asan", cxx = gcc, type = "RelWithDebInfo", flags = { "-DLOOM_SANITIZE=address" }, fuzz = 500, tier = "nightly", sanitizer = "address", config = "dev-asan" },
+	{ name = "ubsan", cxx = gcc, type = "RelWithDebInfo", flags = { "-DLOOM_SANITIZE=undefined" }, fuzz = 500, tier = "nightly", sanitizer = "undefined", config = "dev-ubsan" },
+	{ name = "tsan", cxx = gcc, type = "RelWithDebInfo", flags = { "-DLOOM_SANITIZE=thread" }, fuzz = 200, tier = "nightly", sanitizer = "thread", config = "dev-tsan" },
+	{ name = "tsan-no-futex", cxx = gcc, type = "RelWithDebInfo", flags = { "-DLOOM_SANITIZE=thread", "-DLOOM_NO_FUTEX=ON" }, fuzz = 200, tier = "nightly", sanitizer = "thread", config = "dev-tsan", features = { "no_futex=1" } },
 }
 
-const kPaths = { "include/**", "src/**", "tests/**", "CMakeLists.txt", "cmake/**" }
+const kPaths = { "include/**", "src/**", "tests/**", "bench/**", "CMakeLists.txt", "cmake/**", "kiln.workspace.cluau", "build/*.cluau", "plugins/**" }
+const kBinaries = { "loom_tests", "loom_faults", "loom_fuzz", "loom_stress" }
 
 for (_, c in configs) {
-	const dir = `build-hamr-{c.name}`
+	const dir = if (builder == "cmake") `build-hamr-{c.name}` else `build-kiln-{c.name}`
 	suite:step(`build:{c.name}`, {
 		tier = c.tier,
-		doc = `Configures and builds loom ({c.cxx}, {c.type}).`,
+		doc = if (builder == "cmake") `Configures and builds loom with CMake ({c.cxx}, {c.type}).`
+			else `Builds loom with Kiln ({c.config}{if (c.clang) ", Clang" else ""}).`,
 		resources = { exclusive = true },
 		timeout = 1200,
 		// A sanitizer build takes about twice as long as a plain one.
 		budget = if (c.sanitizer != nil) 150 else 60,
 		paths = kPaths,
 		run = function(ctx: Context) {
+			if (builder != "cmake") {
+				// The targets first: --feature and --tool take every value after them.
+				const build = { kiln, "build" }
+				for (_, b in kBinaries) {
+					table.insert(build, b)
+				}
+				for (_, a in { "--config", c.config, "--feature", "werror=1", "-j", tostring(host.cores()) }) {
+					table.insert(build, a)
+				}
+				for (_, f in c.features or {}) {
+					table.insert(build, "--feature")
+					table.insert(build, f)
+				}
+				if (c.clang) {
+					for (_, t in { "cxx=clang++", "cc=clang" }) {
+						table.insert(build, "--tool")
+						table.insert(build, t)
+					}
+				}
+				ctx:run(build)
+				ctx:run({ "mkdir", "-p", dir })
+				for (_, b in kBinaries) {
+					ctx:run({ "cp", `.kiln/out/linux-{c.config}/bin/{b}`, `{dir}/{b}` })
+				}
+				return
+			}
 			const configure = { "cmake", "-S", ".", "-B", dir, "-G", "Ninja", `-DCMAKE_BUILD_TYPE={c.type}`, `-DCMAKE_CXX_COMPILER={c.cxx}` }
 			for (_, flag in c.flags) {
 				table.insert(configure, flag)

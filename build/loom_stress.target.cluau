@@ -1,0 +1,5 @@
+target "loom_stress" {
+    platforms = { "linux" },
+    enable_plugins = { "loom_stress", "loom" },
+    link = { "loom_stress/stress" },
+}

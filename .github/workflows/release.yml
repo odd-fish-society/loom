@@ -1,5 +1,5 @@
-# A release for each version tag (vX.Y.Z): loom built and its suite and a
-# short stress run passed on Linux, then published as a GitHub release
+# A release for each version tag (vX.Y.Z): loom built with Kiln and its
+# suite and a short stress run passed on Linux, then published as a GitHub release
 # whose notes are the tag's message. GitHub attaches the source archives; a
 # program builds loom from source (FetchContent, add_subdirectory, or the
 # installed package). An existing tag is released again by running the
@@ -40,16 +40,18 @@ jobs:
             exit 1
           fi
 
+      - uses: odd-fish-society/kiln/.github/actions/setup-kiln@v0.5.1
+        with:
+          version: 0.5.1
+
       - name: Build
-        run: |
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-          cmake --build build -j "$(nproc)"
+        run: kiln build loom_tests loom_faults loom_stress --feature werror=1 -j "$(nproc)" --progress plain
 
       - name: Suite
         run: |
-          timeout 20m build/loom_tests
-          timeout 10m build/loom_faults
-          timeout 5m build/loom_stress --seconds 30 --quiet
+          timeout 20m .kiln/out/linux-release/bin/loom_tests
+          timeout 10m .kiln/out/linux-release/bin/loom_faults
+          timeout 5m .kiln/out/linux-release/bin/loom_stress --seconds 30 --quiet
 
       # GitHub shows every line break in release notes, so the tag's message,
       # wrapped for a terminal, has each paragraph and list item joined onto
@@ -76,6 +78,15 @@ jobs:
           git fetch --force origin "refs/tags/$TAG:refs/tags/$TAG"
           {
             git tag -l --format='%(contents)' "$TAG" | python3 -c "$UNWRAP"
+            echo
+            echo "Use it from Kiln (0.5.1 or later): check it out inside your workspace and include its"
+            echo "workspace; a doctest plugin you already have is used instead of its own."
+            echo
+            echo '```cluau'
+            echo 'workspace "game" { workspaces = { { path = "libs/loom" } } }'
+            echo '```'
+            echo
+            echo "and depend on \`loom/loom\`."
             echo
             echo "Use it from CMake:"
             echo

@@ -225,13 +225,29 @@ with `_exit` or `std::quick_exit`, or by returning from `main`.
 
 ## Building
 
+With [Kiln](https://github.com/odd-fish-society/kiln) 0.4 or later:
+
 ```sh
-cmake -S . -B build && cmake --build build
-./build/loom_tests                 # the suite (doctest, vendored)
-./build/loom_faults                # every allocation of loom's calls failed in turn
-./build/loom_stress --seconds 60   # random mixes of every feature on random pools
-./build/loom_bench [tasks] [runs]  # per-task cost and contention by worker count
-python3 tests/fuzz/fuzz.py run build/loom_fuzz --seeds 1-1000 --grow   # random programs
+kiln build loom_tests loom_faults loom_fuzz loom_stress loom_bench
+B=.kiln/out/linux-release/bin
+$B/loom_tests                      # the suite (doctest, vendored)
+$B/loom_faults                     # every allocation of loom's calls failed in turn
+$B/loom_stress --seconds 60        # random mixes of every feature on random pools
+$B/loom_bench [tasks] [runs]       # per-task cost and contention by worker count
+python3 tests/fuzz/fuzz.py run $B/loom_fuzz --seeds 1-1000 --grow   # random programs
+```
+
+`--config dev` is a debug build, and `--config dev-tsan`, `dev-asan`,
+`dev-ubsan` and `dev-asan-ubsan` build with the sanitizers they name (each
+config has its own `.kiln/out/linux-<config>/bin`). `--feature no_futex=1`
+and `--feature no_thread_records=1` are the two options below, and
+`--feature werror=1` makes warnings errors, as CI builds.
+
+With CMake:
+
+```sh
+cmake -S . -B build-cmake && cmake --build build-cmake
+./build-cmake/loom_tests           # and the same binaries as above
 ```
 
 `loom_fuzz` turns a seed into a random program (pools, dedicated threads,
@@ -249,27 +265,33 @@ failing program down to the operations that still fail. The generated programs k
 rules allow only when another thread is free, and can hang without loom
 being wrong.
 
-`-DLOOM_SANITIZE=thread|address|undefined` builds everything with a
-sanitizer; under TSAN run the suite with
+In CMake, `-DLOOM_SANITIZE=thread|address|undefined` builds everything
+with a sanitizer, and `-DLOOM_NO_FUTEX=ON` uses the portable sleep instead
+of the futex. Under TSAN run the suite with
 `TSAN_OPTIONS=suppressions=tests/tsan.supp`.
 
-`-DLOOM_THREAD_RECORDS=OFF` (the define `LOOM_NO_THREAD_RECORDS`, for a
-build that compiles `src/loom.cpp` itself) leaves out what each thread
+`-DLOOM_THREAD_RECORDS=OFF` (Kiln's `no_thread_records` feature, the
+define `LOOM_NO_THREAD_RECORDS` for a build that compiles `src/loom.cpp`
+itself) leaves out what each thread
 records for the debug dump: the task it runs, the wait it is in and its
 Isolated region. That saves a few stores per task and a clock read per
 wait, a few percent of the smallest task's cost. The dump then still shows
 every counter and limiter with the tasks waiting on them, and the queues,
 but not what each thread is doing. It is on by default.
 
-A host project uses loom in one of three ways, and links `loom::loom` in
-the first two:
+A host project uses loom in one of four ways:
 
-- installed: `cmake --install build --prefix <dir>`, then
+- a Kiln workspace (Kiln 0.5.1 or later) includes loom's, with
+  `workspaces = { { path = "libs/loom" } }` in its `kiln.workspace.cluau`,
+  and depends on `loom/loom`, which needs nothing else. To run loom's
+  cases in its own doctest binary it depends on `loom_suite/suite` too;
+  a doctest plugin the workspace already has is used instead of loom's;
+- installed: `cmake --install build-cmake --prefix <dir>`, then
   `find_package(loom 0.21 REQUIRED)` with `<dir>` on `CMAKE_PREFIX_PATH`.
   Before 1.0 the package accepts only its own minor version, since a minor
   release may change the API.
 - `add_subdirectory(loom)`, which builds neither the tests nor the install
-  rules;
+  rules (these two link `loom::loom`);
 - or compiling `src/loom.cpp` with `include/` on the include path.
 
 loom builds as a static library only (`BUILD_SHARED_LIBS` does not change
@@ -293,13 +315,15 @@ The configurations the CI checks also run locally as a
 and tests the GCC release and debug builds and a Clang release, and
 `hamr run --tier nightly` adds the portable sleep, a build without thread
 records, the three sanitizers,
-the no-exceptions embedding and the installed package. Each build lives in
-its own `build-hamr-<name>` directory, and the report times every test
-case. `hamr list` shows each step's budget and recent times.
+the no-exceptions embedding and the installed package. It builds with Kiln
+(each build's binaries copied into its own `build-kiln-<name>` directory),
+or with CMake in `build-hamr-<name>` with `--set builder=cmake`, and the
+report times every test case. `hamr list` shows each step's budget and recent times.
 
 64-bit Linux is supported, and every push to `dev` is built and tested there (the
-Linux badge above): GCC in Debug and Release, with the portable sleep,
-without thread records and under each sanitizer, and Clang in Release. A release on `main` is a commit that passed there first. Windows and macOS are not supported yet: the thread naming, the OS
+Linux badge above), built with Kiln: GCC in dev and release, with the
+portable sleep, without thread records and under each sanitizer, and Clang
+in release; and with CMake, GCC in Release. A release on `main` is a commit that passed there first. Windows and macOS are not supported yet: the thread naming, the OS
 thread id and the stack walk used by parking are Linux and POSIX calls
 today.
 

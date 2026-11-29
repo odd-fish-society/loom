@@ -1,0 +1,17 @@
+// The library (include/loom/, src/loom.cpp). It depends on nothing, so a
+// target that uses loom enables only this plugin.
+
+const flags = require "build/flags"
+
+plugin "loom" {
+    enabled_by_default = false,
+}
+
+module "loom" {
+    sources = glob("../../src/*.cpp"),
+    public_includes = { "../../include" },
+    private_defines = flags.defines,
+    flags = flags.flags,
+    public_link_flags = flags.link_flags,
+    cpp_std = "c++20",
+}

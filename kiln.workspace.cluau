@@ -1,0 +1,19 @@
+// loom's Kiln workspace. loom has no dependencies; the suite's doctest is
+// the copy in tests/third_party.
+//
+//     kiln build loom_tests                           the suite, at .kiln/out/linux-release/bin/loom_tests
+//     kiln build loom_tests --config dev-tsan         under ThreadSanitizer
+//     kiln build loom_tests --feature no_futex=1      the portable sleep instead of the futex
+//
+// The binaries are loom_tests (the suite), loom_faults (allocation failure
+// at every point of loom's calls), loom_fuzz (random programs checked
+// against loom's contract; tests/fuzz/fuzz.py runs it), loom_stress and
+// loom_bench. A workspace that includes this one (Kiln 0.5) and has a
+// doctest plugin of its own uses that one instead.
+
+workspace "loom" {
+    kiln_version = ">=0.4",
+    strict_globs = true,
+    cpp_std = "c++20",
+    default_config = "release",
+}

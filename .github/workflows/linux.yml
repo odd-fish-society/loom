@@ -1,10 +1,12 @@
-# Builds loom and runs its suite, its allocation-failure sweeps, a minute
-# of the stress test and a batch of fuzzer programs in each configuration it
-# is checked in before a release: GCC and Clang, Debug and Release, the
-# portable sleep instead of the futex, and the address, undefined-behaviour
-# and thread sanitizers. Two more jobs build loom as an engine embeds it, without
-# exceptions and without the suite, and as a package: installed and found
-# with find_package, and added with add_subdirectory.
+# Builds loom with Kiln and runs its suite, its allocation-failure sweeps, a
+# minute of the stress test and a batch of fuzzer programs in each
+# configuration it is checked in before a release: GCC and Clang, release
+# and dev, the portable sleep instead of the futex, no thread records, and
+# the address, undefined-behaviour and thread sanitizers, warnings as
+# errors. One job builds and runs the same with CMake, so the CMake build
+# can't break unnoticed, and two more check loom as an engine embeds it,
+# without exceptions and without the suite, and as a CMake package:
+# installed and found with find_package, and added with add_subdirectory.
 name: Linux
 
 # dev is where streams land and every push is checked. main moves only to a
@@ -22,73 +24,93 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  test:
+  kiln:
     name: ${{ matrix.name }}
     runs-on: ubuntu-26.04
-    timeout-minutes: 30
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { name: gcc release,          cxx: g++,     type: Release,        fuzz: 1000 }
-          - { name: gcc debug,            cxx: g++,     type: Debug,          fuzz: 600 }
-          - { name: gcc release no-futex, cxx: g++,     type: Release,        fuzz: 1000, flags: -DLOOM_NO_FUTEX=ON }
-          - { name: gcc release no-records, cxx: g++,   type: Release,        fuzz: 1000, flags: -DLOOM_THREAD_RECORDS=OFF }
-          - { name: clang release,        cxx: clang++, type: Release,        fuzz: 1000 }
-          - { name: address sanitizer,    cxx: g++,     type: RelWithDebInfo, fuzz: 500,  flags: -DLOOM_SANITIZE=address }
-          - { name: ub sanitizer,         cxx: g++,     type: RelWithDebInfo, fuzz: 500,  flags: -DLOOM_SANITIZE=undefined }
-          - { name: thread sanitizer,     cxx: g++,     type: RelWithDebInfo, fuzz: 200,  flags: -DLOOM_SANITIZE=thread }
-          - { name: thread sanitizer no-futex, cxx: g++, type: RelWithDebInfo, fuzz: 200, flags: -DLOOM_SANITIZE=thread -DLOOM_NO_FUTEX=ON }
+          - { name: gcc release,               config: release,   fuzz: 1000, args: '' }
+          - { name: gcc dev,                   config: dev,       fuzz: 600,  args: '' }
+          - { name: gcc release no-futex,      config: release,   fuzz: 1000, args: '--feature no_futex=1' }
+          - { name: gcc release no-records,    config: release,   fuzz: 1000, args: '--feature no_thread_records=1' }
+          - { name: clang release,             config: release,   fuzz: 1000, args: '--tool cxx=clang++ --tool cc=clang' }
+          - { name: address sanitizer,         config: dev-asan,  fuzz: 500,  args: '' }
+          - { name: ub sanitizer,              config: dev-ubsan, fuzz: 500,  args: '' }
+          - { name: thread sanitizer,          config: dev-tsan,  fuzz: 200,  args: '' }
+          - { name: thread sanitizer no-futex, config: dev-tsan,  fuzz: 200,  args: '--feature no_futex=1' }
+    env:
+      BIN: .kiln/out/linux-${{ matrix.config }}/bin
+      TSAN_OPTIONS: suppressions=${{ github.workspace }}/tests/tsan.supp
+      UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
     steps:
       - uses: actions/checkout@v5
+
+      - uses: odd-fish-society/kiln/.github/actions/setup-kiln@v0.5.1
+        id: kiln
+        with:
+          version: 0.5.1
+
+      - name: Check the manifests
+        run: kiln check --defs "$(dirname "${{ steps.kiln.outputs.kiln }}")/../types/build.d.luau"
 
       # The sanitizers' shadow memory does not fit beside the runner's
       # default address randomisation.
       - name: Reduce address randomisation
-        if: contains(matrix.flags, 'LOOM_SANITIZE')
+        if: startsWith(matrix.config, 'dev-')
         run: sudo sysctl -w vm.mmap_rnd_bits=28
 
-      - name: Configure
-        run: |
-          ${{ matrix.cxx }} --version
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=${{ matrix.type }} -DCMAKE_CXX_COMPILER=${{ matrix.cxx }} ${{ matrix.flags }}
-
       - name: Build
-        run: cmake --build build -j "$(nproc)"
+        run: |
+          kiln build loom_tests loom_faults loom_fuzz loom_stress loom_bench --config ${{ matrix.config }} \
+            ${{ matrix.args }} --feature werror=1 -j "$(nproc)" --progress plain
 
       - name: Test
-        env:
-          TSAN_OPTIONS: suppressions=${{ github.workspace }}/tests/tsan.supp
-          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
-        run: timeout 20m build/loom_tests
+        run: timeout 25m $BIN/loom_tests
 
       - name: Allocation failures
-        env:
-          TSAN_OPTIONS: suppressions=${{ github.workspace }}/tests/tsan.supp
-          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
-        run: timeout 15m build/loom_faults
+        run: timeout 15m $BIN/loom_faults
 
       - name: Stress
-        env:
-          TSAN_OPTIONS: suppressions=${{ github.workspace }}/tests/tsan.supp
-          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
-        run: timeout 10m build/loom_stress --seconds 60 --quiet
+        run: timeout 10m $BIN/loom_stress --seconds 60 --quiet
 
       # A different batch of seeds on each run, so that pushes add up to a
       # long campaign; a failing seed is printed and reproduces locally with
       # `loom_fuzz --seed S --size N` in the same configuration.
       - name: Fuzz
-        env:
-          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
         run: |
           first=$(( ${{ github.run_number }} * ${{ matrix.fuzz }} + 1 ))
           last=$(( first + ${{ matrix.fuzz }} - 1 ))
-          timeout 15m python3 tests/fuzz/fuzz.py run build/loom_fuzz --seeds "$first-$last" --grow \
-            --jobs "$(nproc)" --timeout 300 --out build/fuzz-out
+          timeout 20m python3 tests/fuzz/fuzz.py run $BIN/loom_fuzz --seeds "$first-$last" --grow \
+            --jobs "$(nproc)" --timeout 300 --out fuzz-out
 
       - name: Fuzz failures
         if: failure()
-        run: for f in build/fuzz-out/fail-*.log; do [ -f "$f" ] && head -c 100000 "$f"; done; true
+        run: for f in fuzz-out/fail-*.log; do [ -f "$f" ] && head -c 100000 "$f"; done; true
+
+  cmake:
+    name: CMake (gcc release)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    env:
+      TSAN_OPTIONS: suppressions=${{ github.workspace }}/tests/tsan.supp
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Build
+        run: |
+          cmake -S . -B build-cmake -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-cmake -j "$(nproc)"
+
+      - name: Test
+        run: |
+          timeout 20m build-cmake/loom_tests
+          timeout 15m build-cmake/loom_faults
+          timeout 10m build-cmake/loom_stress --seconds 30 --quiet
+          timeout 15m python3 tests/fuzz/fuzz.py run build-cmake/loom_fuzz --seeds 1-200 --grow \
+            --jobs "$(nproc)" --timeout 300 --out build-cmake/fuzz-out
 
   embedded:
     name: embedded, no exceptions
@@ -99,13 +121,13 @@ jobs:
 
       - name: Build loom without exceptions or the suite
         run: |
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DLOOM_BUILD_TESTS=OFF -DCMAKE_CXX_FLAGS=-fno-exceptions
-          cmake --build build -j "$(nproc)"
+          cmake -S . -B build-cmake -DCMAKE_BUILD_TYPE=Release -DLOOM_BUILD_TESTS=OFF -DCMAKE_CXX_FLAGS=-fno-exceptions
+          cmake --build build-cmake -j "$(nproc)"
 
       # The test hooks belong to loom's own test build only.
       - name: Check the library has no test hooks
         run: |
-          if nm -C build/libloom.a | grep -q SetTestHook; then
+          if nm -C build-cmake/libloom.a | grep -q SetTestHook; then
             echo "libloom.a built without the suite still has test hooks"
             exit 1
           fi
@@ -113,8 +135,8 @@ jobs:
       - name: Build and run the no-exceptions checks
         run: |
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -fno-exceptions -Iinclude \
-            tests/no_exceptions.cpp build/libloom.a -pthread -o build/no_exceptions
-          build/no_exceptions
+            tests/no_exceptions.cpp build-cmake/libloom.a -pthread -o build-cmake/no_exceptions
+          build-cmake/no_exceptions
 
   package:
     name: install and find_package
@@ -125,9 +147,9 @@ jobs:
 
       - name: Build and install loom
         run: |
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/prefix"
-          cmake --build build -j "$(nproc)" --target loom
-          cmake --install build
+          cmake -S . -B build-cmake -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/prefix"
+          cmake --build build-cmake -j "$(nproc)" --target loom
+          cmake --install build-cmake
 
       # The suite links its own copy with the hooks; the installed one has none.
       - name: Check the installed library has no test hooks
