@@ -4443,6 +4443,10 @@ static void DedicatedLoop(PoolState& P, DedicatedState& d)
 		// before running it (it may be long, or block), as a helper does.
 		if (slot != kNoSlot && poolWake && HasPoolWork(P))
 			WakeForWork(P, 1);
+		// Woken for pool work it will not take (it is being unregistered):
+		// pass the wake on, or a waiter that could run the work sleeps on.
+		if (slot == kNoSlot && poolWake && d.stop.load(std::memory_order_acquire) && HasPoolWork(P))
+			WakeForWork(P, 1);
 		poolWake = false;
 		// A thread being unregistered takes no more pool work: it only
 		// finishes what was submitted to it.

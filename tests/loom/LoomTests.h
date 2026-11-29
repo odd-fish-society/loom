@@ -626,6 +626,44 @@ TEST_CASE("loom: park — ParkAll does not succeed while a dedicated thread bein
 	loom::WaitFor(c);
 }
 
+TEST_CASE("loom: dedicated threads — one being unregistered passes on a wake for pool work it will not take")
+{
+	// A wake for pool work goes to one sleeper. A stealing dedicated thread
+	// being unregistered takes no more pool work, and exited holding the
+	// wake: with no workers, the main thread asleep in its wait never ran
+	// the task.
+	loom::Pool pool(loom::PoolConfig{ .workerCount = 0 });
+	int lost = 0;
+	for (int round = 0; round < 1500 && lost == 0; round++)
+	{
+		const loom::DedicatedId d = loom::RegisterDedicatedThread({ .name = "stealer", .idle = loom::DedicatedConfig::Idle::StealFromPool });
+		loom::ScopedCounter c(1);
+		std::atomic<bool> fire{ false };
+		std::thread submitter([&] {
+			std::this_thread::sleep_for(std::chrono::microseconds(500)); // the main thread sleeps in its wait
+			// Through its own queue, so the thread goes back to sleep after the main thread.
+			loom::Submit([] {}, loom::TaskDesc{ .affinity = loom::Affinity::Dedicated, .thread = d });
+			std::this_thread::sleep_for(std::chrono::microseconds(300));
+			fire = true;
+			for (int i = 0, n = round % 64; i < n; i++)
+				std::atomic_signal_fence(std::memory_order_seq_cst);
+			loom::Submit([] {}, loom::TaskDesc{ .signals = c });
+		});
+		std::thread unregister([&] {
+			while (!fire) {}
+			loom::UnregisterDedicatedThread(d);
+		});
+		if (!loom::TryWaitFor(c, 3000))
+		{
+			lost++;
+			loom::WaitFor(c);
+		}
+		unregister.join();
+		submitter.join();
+	}
+	CHECK(lost == 0);
+}
+
 TEST_CASE("loom: park — a parked dedicated thread can be unregistered, and Shutdown ends a park")
 {
 	using namespace std::chrono_literals;
