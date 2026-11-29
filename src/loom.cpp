@@ -4117,16 +4117,21 @@ void PumpMainThreadTasks()
 	if (std::this_thread::get_id() != P.mainThreadId || P.stop.load(std::memory_order_acquire))
 		return;
 	WorkerCtx* ctx = CurrentCtx(P);
-	// Bounded by what was queued when it started: a main-thread task that
-	// resubmits itself (a poll) runs once per pump, not until a cap.
+	// Inside an isolated region, only the region's tasks, as a wait there
+	// runs: another's may need work the region's waits will not run.
+	const uint32_t region = ActiveIsolation(P);
+	// Bounded by what was queued when it started (in the region, inside
+	// one): a main-thread task that resubmits itself (a poll) runs once per
+	// pump, not until a cap.
 	size_t queued = 0;
 	{
 		std::lock_guard<std::mutex> lock(P.mainMutex);
-		queued = P.mainQueue.size();
+		if (region == 0)
+			queued = P.mainQueue.size();
+		else
+			for (const uint32_t slot : P.mainQueue)
+				queued += Slot(P, slot).isolation == region;
 	}
-	// Inside an isolated region, only the region's tasks, as a wait there
-	// runs: another's may need work the region's waits will not run.
-	const uint16_t region = ActiveIsolation(P);
 	for (size_t k = 0; k < queued; k++)
 	{
 		const uint32_t slot = region != 0 ? PopFrontInRegion(P, P.mainMutex, P.mainQueue, region) : PopFront(P.mainMutex, P.mainQueue);

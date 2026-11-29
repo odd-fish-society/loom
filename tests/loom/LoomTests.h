@@ -5796,6 +5796,24 @@ TEST_CASE("loom: PumpMainThreadTasks — a task that resubmits itself runs once 
 	loom::PumpMainThreadTasks();
 }
 
+TEST_CASE("loom: PumpMainThreadTasks — inside a region, a task that resubmits itself runs once per pump however much is queued outside it")
+{
+	loom::Pool pool(loom::PoolConfig{ .workerCount = 1 });
+	s_Polls = 0;
+	s_PollStop = false;
+	loom::ScopedCounter outside(1000);
+	for (int i = 0; i < 1000; i++)
+		loom::Submit([] {}, loom::TaskDesc{ .affinity = loom::Affinity::MainThread, .signals = outside });
+	loom::Isolated([] {
+		loom::Submit(loom::TaskDesc{ .fn = &PollTask, .affinity = loom::Affinity::MainThread });
+		loom::PumpMainThreadTasks();
+		CHECK(s_Polls.load() == 1); // once for each of the 1000 outside it before
+		s_PollStop = true;
+		loom::PumpMainThreadTasks();
+	});
+	loom::WaitFor(outside);
+}
+
 TEST_CASE("loom: Pipeline — a main-thread serial stage takes one item per task, not the whole stream")
 {
 	struct Item { int v = 0; };
