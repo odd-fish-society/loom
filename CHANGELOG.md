@@ -43,6 +43,44 @@ any later version, check these:
   continuations to read the value instead of copying it, and main-thread
   work runs only on the thread that made the pool.
 
+## 0.21.1 (2026-11-29): loom builds with Kiln
+
+loom builds with [Kiln](https://github.com/odd-fish-society/kiln) 0.4 or
+later, and with CMake as before. `kiln build loom_tests loom_faults
+loom_fuzz loom_stress loom_bench` builds the suite and the test programs;
+`--config dev` is a debug build, `dev-asan`, `dev-ubsan`, `dev-tsan` and
+`dev-asan-ubsan` build with the sanitizers they name, and `--feature
+no_futex=1`, `no_thread_records=1` and `werror=1` are the options. A Kiln
+0.5.1 workspace can include loom's and depend on `loom/loom`, which needs
+nothing else, and on `loom_suite/suite` to run loom's cases in its own
+doctest binary; a doctest plugin the workspace already has is used
+instead of loom's. CI builds every configuration with Kiln, and with CMake
+a GCC Release run, the no-exceptions build and the installed package. The
+release is built with Kiln, and its notes say how to include loom from a
+workspace.
+
+Fixes:
+
+- A dedicated thread being unregistered could still leave holding a wake
+  for pool work, which 0.21.0 set out to fix. It read its stop flag twice
+  in a pass, once to decide whether to pass the wake on and once whether
+  to steal, and an unregister between the two left the wake neither
+  passed on nor used: with no worker free, a WaitFor on the main thread
+  slept on. It reads the flag once.
+- The suite's header compiles against a library built without the test
+  hooks again, as a host's test binary uses it: one case added in 0.20.4
+  used them outside their guard. It also builds under Clang with warnings
+  as errors: doctest's `<ciso646>` warns there, and a test's decoy
+  `operator&` called itself.
+- The fuzzer's tasks read their dedicated thread's entry without
+  `operator[]`'s bounds check, which in an unoptimised build read the
+  list's size while the main thread added to it (ThreadSanitizer reported
+  it in about half of an -O0 build's programs).
+
+What existing callers may notice: nothing in the API or its behaviour.
+In a checkout, `build/` now holds Kiln's target files, so the README's
+CMake examples build in `build-cmake/`.
+
 ## 0.21.0 (2026-11-29): regions in the debug dump, a lean build, and a third bug hunt
 
 - The debug dump shows Isolated regions. `DebugThread::region` is the
