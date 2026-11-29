@@ -16,6 +16,7 @@
 #include <map>
 #include <mutex>
 #include <new>
+#include <type_traits>
 #include <string>
 #include <thread>
 #include <vector>
@@ -209,8 +210,29 @@ struct Waiter
 #endif
 };
 
-// One per thread: a thread sleeps in at most one place at a time.
-static thread_local Waiter t_Waiter;
+// One per thread: a thread sleeps in at most one place at a time. Made on the
+// thread's first sleep and never destroyed: a thread_local made before that
+// sleep is destroyed after it, and its destructor may still wait (with the
+// portable sleep the Waiter holds a mutex and a condition variable, which must
+// outlive every such wait). Plain storage, so nothing runs at thread exit.
+struct WaiterStorage
+{
+	alignas(Waiter) unsigned char bytes[sizeof(Waiter)];
+	bool made;
+};
+static_assert(std::is_trivially_destructible_v<WaiterStorage>);
+static thread_local WaiterStorage t_WaiterStorage;
+
+static Waiter& ThisWaiter()
+{
+	WaiterStorage& s = t_WaiterStorage;
+	if (!s.made)
+	{
+		::new (static_cast<void*>(s.bytes)) Waiter();
+		s.made = true;
+	}
+	return *std::launder(reinterpret_cast<Waiter*>(s.bytes));
+}
 
 // When a timed sleep gives up; kNoDeadline for an untimed one.
 using Deadline = std::chrono::steady_clock::time_point;
@@ -3549,7 +3571,7 @@ static bool HasEntryInRegion(PoolState& P, const std::deque<uint32_t>& q, uint32
 // wake is this thread's to use or to pass on.
 static bool SleepOnCounter(PoolState& P, CounterState& c, uint64_t life, bool help, Deadline deadline)
 {
-	Waiter& w = t_Waiter;
+	Waiter& w = ThisWaiter();
 	w.isWorker = false;
 	// Armed before any registration: a waker may fire the moment we appear in
 	// a list, and that wake must not be overwritten.
@@ -4267,7 +4289,7 @@ static void WorkerLoop(PoolState& P, WorkerCtx& ctx)
 	if (stats)
 		SetOsThreadName(stats->name);
 
-	Waiter& w = t_Waiter;
+	Waiter& w = ThisWaiter();
 	// Whether this worker counts in numSearching. Every path out of the
 	// search (work found, nothing found, park) drops it: a leaked count would
 	// stop pushers from ever waking anyone.
@@ -4438,7 +4460,7 @@ static void DedicatedLoop(PoolState& P, DedicatedState& d)
 	t_Debug = &row->debug;
 	SetOsThreadName(d.name.c_str());
 	const bool steals = d.idle == DedicatedConfig::Idle::StealFromPool;
-	Waiter& w = t_Waiter;
+	Waiter& w = ThisWaiter();
 	bool poolWake = false; // see TryHelpIn
 	for (;;)
 	{

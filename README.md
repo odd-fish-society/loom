@@ -215,7 +215,9 @@ indices (so a thread keeps its index across pools; a pthread key gives a
 thread's index back as it exits), a count of the threads inside
 `PumpMainThreadTasks`, and the count of pools made so far. Each thread has
 a few thread_locals of its own: plain values and pointers, and the state it
-sleeps on. A host that audits its globals lists those.
+sleeps on, made on its first sleep and never destroyed (none has a
+destructor, so a host's thread_local destructors may still call loom). A
+host that audits its globals lists those.
 
 A `fork()` while a pool is alive leaves a child without the pool's threads:
 the child may only `exec` or `_exit`. `std::exit` inside a task runs the

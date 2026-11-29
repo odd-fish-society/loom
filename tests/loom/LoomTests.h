@@ -6026,6 +6026,25 @@ TEST_CASE("loom: thread indices — a thread-local destructor that calls loom do
 	CHECK(highest < 16); // each used to take a new index, never given back
 }
 
+TEST_CASE("loom: thread indices — a thread-local destructor may wait after the thread has slept")
+{
+	// A thread_local made before the thread's first sleep is destroyed after
+	// the state that sleep made. With the portable sleep that state holds a
+	// mutex and a condition variable, which the destructor's wait must still
+	// find alive.
+	loom::Pool pool(loom::PoolConfig{ .workerCount = 2 });
+	for (int i = 0; i < 50; i++)
+	{
+		std::thread([] {
+			static thread_local WaitsOnExit t_flush; // made before the first sleep
+			t_flush.armed = true;
+			loom::ScopedCounter slow(1);
+			loom::Submit([] { std::this_thread::sleep_for(std::chrono::milliseconds(2)); }, { .signals = slow });
+			loom::WaitFor(slow, loom::Help::BlockOnly); // sleeps
+		}).join();
+	}
+}
+
 TEST_CASE("loom: PoolConfig — the default worker count follows the CPUs this process may use")
 {
 	REQUIRE(!loom::HasActivePool());
