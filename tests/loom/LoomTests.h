@@ -6041,7 +6041,7 @@ namespace {
 		void operator()() const { (*ran)++; }
 		void operator()(size_t, size_t) const { (*ran)++; }
 		bool operator()(int a, int b) const { return a < b; }
-		const Decoy* operator&() const { static Decoy wrong; return &wrong; }
+		const Decoy* operator&() const { static Decoy wrong; return std::addressof(wrong); }
 	};
 }
 
