@@ -5842,6 +5842,7 @@ TEST_CASE("loom: Shutdown — a Pool destroyed on another thread while the main 
 	}
 }
 
+#if defined(LOOM_TEST_HOOKS)
 // Holds the first pump that has loaded the pool, while another thread
 // destroys it: the Pool must not be freed until that pump is done with it.
 struct PumpHeld
@@ -5878,6 +5879,7 @@ TEST_CASE("loom: Shutdown — on another thread, returns only once a pump that l
 	loom::detail::SetTestHook(nullptr);
 	CHECK_FALSE(early.load());
 }
+#endif
 
 struct SubmitsOnExit
 {
