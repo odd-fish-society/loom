@@ -4570,8 +4570,6 @@ void UnregisterDedicatedThread(DedicatedId id)
 			{
 				d = std::move(*it);
 				P.dedicated.erase(it);
-				std::lock_guard<std::mutex> park(P.parkMutex);
-				std::erase(P.parkDedicated, d.get());
 				break;
 			}
 		}
@@ -4614,6 +4612,13 @@ void UnregisterDedicatedThread(DedicatedId id)
 		FlushDeferredSignals(P, CurrentCtx(P));
 		if (!TryHelpIn(P))
 			std::this_thread::sleep_for(std::chrono::microseconds(100));
+	}
+	{
+		// Out of the park's list only now: until its loop ended it could still
+		// be in a pool task, which a ParkAll must wait for.
+		std::lock_guard<std::mutex> park(P.parkMutex);
+		std::erase(P.parkDedicated, d.get());
+		P.parkedCV.notify_all();
 	}
 	if (d->thread.joinable()) d->thread.join();
 }

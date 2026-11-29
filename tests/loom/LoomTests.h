@@ -600,6 +600,32 @@ TEST_CASE("loom: park — a thread registered mid-park cannot stand in for a bus
 	loom::UnregisterDedicatedThread(late);
 }
 
+TEST_CASE("loom: park — ParkAll does not succeed while a dedicated thread being unregistered is still in a pool task")
+{
+	// The unregister took the thread off the park's list as soon as nothing
+	// was addressed to it, though it was still running a pool task it had
+	// taken: ParkAll then returned true with it running.
+	loom::Pool pool(loom::PoolConfig{ .workerCount = 0 }); // only the dedicated thread takes pool work
+	const loom::DedicatedId d = loom::RegisterDedicatedThread({ .name = "stealer", .idle = loom::DedicatedConfig::Idle::StealFromPool });
+	std::atomic<bool> running{ false }, release{ false };
+	loom::ScopedCounter c(1);
+	loom::Submit([&] { running = true; while (!release) std::this_thread::yield(); }, loom::TaskDesc{ .signals = c });
+	while (!running) std::this_thread::yield();
+	std::atomic<int> parked{ -1 };
+	std::thread parker([&] { parked = loom::ParkAll(500) ? 1 : 0; });
+	std::this_thread::sleep_for(std::chrono::milliseconds(50)); // ParkAll waits for the thread
+	std::thread unregister([&] { loom::UnregisterDedicatedThread(d); });
+	parker.join();
+	const bool stillInTask = !release;
+	CHECK(stillInTask);
+	CHECK(parked.load() == 0); // it never parked: it was in its task throughout
+	release = true;
+	if (parked.load() == 1)
+		loom::UnparkAll();
+	unregister.join();
+	loom::WaitFor(c);
+}
+
 TEST_CASE("loom: park — a parked dedicated thread can be unregistered, and Shutdown ends a park")
 {
 	using namespace std::chrono_literals;
