@@ -140,6 +140,7 @@ counter and limiter is doing.
 - **Main-thread tasks** (`Affinity::MainThread`) run only on the thread that
   created the pool, when it waits or calls `PumpMainThreadTasks()`: the place
   for APIs that are tied to one thread (a GPU device, a windowing system).
+  Once that thread has exited, they run nowhere.
 - **Dedicated threads** (`RegisterDedicatedThread`) are long-lived, named
   threads with their own queue; they can sleep when idle or help the pool.
   **Lanes** (`AcquireLane`) are dedicated threads reserved for one owner.

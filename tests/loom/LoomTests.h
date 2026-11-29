@@ -2976,6 +2976,33 @@ TEST_CASE("loom: Shutdown — inside an Isolated region, it still runs main-thre
 	CHECK(ran.load()); // lost before: the drain helped only with the region's tasks
 }
 
+#if defined(NDEBUG)
+TEST_CASE("loom: Pool — made on a thread that has exited, its main-thread work never runs on a later thread with the same id")
+{
+	// The main thread was known by its std::thread::id, which a thread made
+	// after the creator exits takes again (glibc reuses them).
+	CHECK(EndsWithin([] {
+		std::unique_ptr<loom::Pool> pool;
+		std::thread::id creator;
+		std::thread([&] {
+			pool = std::make_unique<loom::Pool>(loom::PoolConfig{ .workerCount = 2 });
+			creator = std::this_thread::get_id();
+		}).join();
+		const loom::DedicatedId d = loom::RegisterDedicatedThread({ .name = "d" });
+		std::atomic<bool> sameId{ false }, ranThere{ false };
+		loom::ScopedCounter m(1), w(1);
+		loom::Submit([&] { ranThere = true; }, { .affinity = loom::Affinity::MainThread, .signals = m });
+		loom::Submit([&] {
+			sameId = std::this_thread::get_id() == creator;
+			(void)loom::TryWaitFor(m, 300); // helping: it would run the main thread's work
+		}, { .affinity = loom::Affinity::Dedicated, .thread = d, .signals = w });
+		loom::WaitFor(w, loom::Help::BlockOnly);
+		std::fprintf(stdout, "same id: %d\n", (int)sameId.load());
+		_exit(ranThere ? 1 : 0); // the pool is left: its main thread is gone
+	}, 10000));
+}
+#endif
+
 TEST_CASE("loom: Pool — a thread that sees the pool active sees it built")
 {
 	for (int round = 0; round < 50; round++)

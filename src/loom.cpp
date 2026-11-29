@@ -630,7 +630,10 @@ struct PoolState
 	// waiting for it (the destructor's and another thread's).
 	std::atomic<int>        shutdownCallers{ 0 };
 	std::atomic<bool>       stop{ false };
-	std::thread::id         mainThreadId;
+	// The pool's number among every pool this process makes (from 1): the
+	// thread that made it holds it in t_MainOfPool. Not its thread id, which
+	// a later thread takes once the maker has exited.
+	uint64_t                serial = 0;
 
 	// The deques: the main thread's first, then the workers'. Fixed once the
 	// workers spawn, so thieves walk it without a lock.
@@ -763,6 +766,8 @@ static ThreadIndices& TheThreadIndices()
 // A worker's own state. Worker threads die with their pool, so a stale value
 // can never point at a later pool.
 static thread_local PoolState*      t_WorkerPool = nullptr;
+// The serial of the pool this thread made (0: none): its main thread.
+static thread_local uint64_t        t_MainOfPool = 0;
 static thread_local WorkerCtx*      t_WorkerCtx = nullptr;
 static thread_local DedicatedState* t_CurrentDedicated = nullptr;
 // A pool thread's stats row (workers and dedicated threads; null elsewhere).
@@ -791,11 +796,13 @@ static PoolState& ActivePool()
 
 // The calling thread's deque owner state: a worker's, the main thread's, or
 // null for every other thread.
+static bool IsMainThread(const PoolState& P) { return t_MainOfPool == P.serial; }
+
 static WorkerCtx* CurrentCtx(PoolState& P)
 {
 	if (t_WorkerPool == &P)
 		return t_WorkerCtx;
-	if (std::this_thread::get_id() == P.mainThreadId)
+	if (IsMainThread(P))
 		return P.mainCtx.get();
 	return nullptr;
 }
@@ -1362,7 +1369,10 @@ Pool::Pool(const PoolConfig& config)
 	PoolState& P = *m_State;
 	P.running = true;
 	P.stop = false;
-	P.mainThreadId = std::this_thread::get_id(); // the initializing thread is "main"
+	// The initializing thread is "main".
+	static std::atomic<uint64_t> s_PoolSerials{ 0 };
+	P.serial = s_PoolSerials.fetch_add(1, std::memory_order_relaxed) + 1;
+	t_MainOfPool = P.serial;
 	// The initializing thread takes its index BEFORE the workers spawn (the
 	// lowest free one: 0 in a fresh process). The allocator outlives pools,
 	// so a thread keeps its index from one pool to the next.
@@ -1509,7 +1519,7 @@ static void DrainForShutdown(PoolState& P)
 // main thread pumping meanwhile, since the other may rely on it.
 static void WaitForOtherShutdown(PoolState& P)
 {
-	const bool onMain = std::this_thread::get_id() == P.mainThreadId;
+	const bool onMain = IsMainThread(P);
 	while (!P.shutDown.load(std::memory_order_seq_cst))
 	{
 		if (onMain)
@@ -3536,7 +3546,7 @@ static bool SleepOnCounter(PoolState& P, CounterState& c, CounterHandle h, bool 
 	DedicatedState* d = help ? CurrentDedicated() : nullptr;
 	bool inDedicated = false;
 	const uint32_t region = ActiveIsolation(P);
-	if (!ready && help && std::this_thread::get_id() == P.mainThreadId)
+	if (!ready && help && IsMainThread(P))
 	{
 		std::lock_guard<std::mutex> lock(P.mainMutex);
 		if (HasEntryInRegion(P, P.mainQueue, region))
@@ -4123,8 +4133,8 @@ void PumpMainThreadTasks()
 	LOOM_TEST_POINT(kTestPointPumpLoaded);
 	PoolState& P = *pool;
 	// Main-thread tasks run on the main thread only.
-	assert(std::this_thread::get_id() == P.mainThreadId && "PumpMainThreadTasks off the main thread");
-	if (std::this_thread::get_id() != P.mainThreadId || P.stop.load(std::memory_order_acquire))
+	assert(IsMainThread(P) && "PumpMainThreadTasks off the main thread");
+	if (!IsMainThread(P) || P.stop.load(std::memory_order_acquire))
 		return;
 	WorkerCtx* ctx = CurrentCtx(P);
 	// Inside an isolated region, only the region's tasks, as a wait there
