@@ -265,7 +265,7 @@ A host project uses loom in one of three ways, and links `loom::loom` in
 the first two:
 
 - installed: `cmake --install build --prefix <dir>`, then
-  `find_package(loom 0.20 REQUIRED)` with `<dir>` on `CMAKE_PREFIX_PATH`.
+  `find_package(loom 0.21 REQUIRED)` with `<dir>` on `CMAKE_PREFIX_PATH`.
   Before 1.0 the package accepts only its own minor version, since a minor
   release may change the API.
 - `add_subdirectory(loom)`, which builds neither the tests nor the install

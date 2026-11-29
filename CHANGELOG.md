@@ -7,7 +7,7 @@ callers need to change anything.
 
 ## Updating from an older version
 
-Six releases changed things for existing callers. Updating from 0.9.0 to
+Seven releases changed things for existing callers. Updating from 0.9.0 to
 any later version, check these:
 
 - 0.10.0: `Shutdown` drains every live task first, so it blocks until they
@@ -39,6 +39,112 @@ any later version, check these:
 - 0.20.4: pipelines and graph runs no longer isolate themselves deep in
   waits (0.20.3 did from 64 deep), and a pump inside Isolated runs only
   that region's main-thread tasks.
+- 0.21.0: a moving `co_await` of a future waits for the other
+  continuations to read the value instead of copying it, and main-thread
+  work runs only on the thread that made the pool.
+
+## 0.21.0 (2026-11-29): regions in the debug dump, a lean build, and a third bug hunt
+
+- The debug dump shows Isolated regions. `DebugThread::region` is the
+  region a thread is in and `DebugThread::waitingRegion` the region of
+  the wait it is in; `DebugTask::region` is the region a task waiting on
+  a counter or a limiter was submitted in; `DebugState::regions` lists,
+  for each region, the threads in it and how many of its tasks are
+  queued for the main thread, for dedicated threads and in the shared
+  queue (a worker's own deque is lock-free, so its entries are not
+  counted). The text has a regions section, and a hint for the main
+  thread waiting in a region while main-thread tasks from outside it are
+  queued: that wait never runs them. Region numbers are 32-bit.
+- `LOOM_THREAD_RECORDS=OFF` in CMake (the define `LOOM_NO_THREAD_RECORDS`)
+  leaves out what each thread records for the dump (the task it runs, the
+  wait it is in and its region) for a shipping build: the smallest tasks
+  run about 1 ns, a few percent, faster. The dump still shows the
+  counters and limiters with the tasks waiting on them and the queues by
+  region, says the records are missing (`DebugState::threadRecords`) and
+  leaves out the hints that need them. The records stay on by default.
+
+A third bug hunt found the rest. The fixes that could hang, crash or give
+wrong results:
+
+- A Shutdown that found another under way read the Pool again after the
+  first returned, so an owner that destroyed the Pool right then (the
+  destructor, or a thread that shuts down and deletes) freed memory it
+  still read. A Shutdown on the main thread inside Isolated drained with
+  the region's filter and gave up, at its timeout, on main-thread tasks
+  queued outside the region; it now leaves the region while it runs.
+- A region's tag was 16 bits: a region still open after 65535 later
+  Isolated calls shared its tag with a new one, each one's waits ran the
+  other's tasks, and a wait that picked up a task waiting for it never
+  ended. Tags are 32 bits.
+- ParkAll could return true while a dedicated thread being unregistered
+  was still inside a pool task. Such a thread could also take the wake
+  meant for new pool work and not pass it on, so with no worker free a
+  WaitFor on the main thread, which could have run the task, slept on.
+- A future dropped from a thread_local's or a static's destructor at exit
+  wrote into freed memory.
+- A pool knew its main thread by its `std::thread::id`. Made on a thread
+  that then exited, it ran main-thread work on a later thread given the
+  same id, often one of its own dedicated threads. Only the thread that
+  made the pool is its main thread now.
+- ParallelSort and the scans wrote neighbouring elements of a
+  `vector<bool>` from several threads, a data race past about two million
+  elements. A range whose iterators give a proxy rather than a reference
+  is now sorted by `std::sort`, and a scan into one runs serially.
+- Future::Get, `co_await` of a future, Promise::SetException and a
+  coroutine's unhandled exception had one body with exceptions and
+  another without. A program mixing both builds got one of each from the
+  linker, and code with exceptions could see a failed future's Get end
+  the program instead of throwing. The bodies are the same in every build.
+- A Pipeline stage whose adding threw bad_alloc was left half-added: a
+  Source added again ended the program as a second Source, and a stage
+  added after a failed Source became the source.
+
+And smaller ones:
+
+- The header compiles where the docs say it does and did not: `co_await`
+  of a temporary future and `PerThread::Local` of a type that claims a
+  copy it cannot make (a vector of unique_ptr), ParallelFor given a plain
+  function's name, ParallelReduce of bool, and Async or Then with a
+  callable returning a type that cannot be moved. A callable, comparator
+  or pipeline item with its own unary `&` no longer runs what that
+  returns. It also builds without warnings under `-Wsign-conversion`, and
+  with `min` and `max` macros (windows.h).
+- Three costs grew with counts a caller controls: a pump inside a region
+  ran a resubmitting task once for every outside entry queued, the debug
+  dump counted regions slowly under the queues' locks, and an isolated
+  wait walked the whole shared queue for each of its own tasks there.
+  Isolated regions' entries now sit in shared queues of their own.
+- The default worker count takes the CPU quotas of the cgroups above the
+  process's own too.
+- A free slot batch listed its slots in bytes holding an atomic. A batch
+  now holds 14 slots and a thread's cache 28.
+- Three debug dump texts said more than loom knew.
+- The README says what loom keeps per process and per thread, what a fork
+  with a live pool leaves the child, why `std::exit` inside a task ends a
+  program whose Pool is a static, that a library built without exceptions
+  needs tasks that do not throw, and that loom is 64-bit only (a
+  static_assert says so). The header says High tasks waiting on a limiter
+  run latest first, and what unregistering a parked dedicated thread does.
+
+The fuzzer now makes pools of up to 31 workers, Shutdown from another
+thread, profiler hooks, Submit batches, void futures and coroutines,
+limiters changed from their own tasks, Isolated from every kind of
+thread, graph runs sharing a counter, and dedicated threads registered
+and unregistered from outside threads, some while parked. Every fix above
+that could be shown has a test that fails without it.
+
+What existing callers may notice:
+
+- A moving `co_await` of a future (of a temporary, or
+  `co_await std::move(f)`) waits for the other continuations still
+  reading the value, as it already did for a type that cannot be copied,
+  rather than copying the value for them.
+- Main-thread work runs only on the thread that made the pool, and
+  nowhere once that thread has exited.
+- The default worker count can be lower where a cgroup above the process
+  sets a CPU quota.
+- A `vector<bool>` or another range of proxies sorts and scans on the
+  calling thread.
 
 ## 0.20.5 (2026-11-27): the Odd Fish Society License
 
