@@ -5738,6 +5738,15 @@ TEST_CASE("loom: priorities — a value outside the enum is refused, or runs as 
 
 // ---- Counters and limiters at their edges ---------------------------------------------
 
+// Whether a thread is asleep in a wait on `h` (the debug dump's sleepers).
+static bool SleepsOn(loom::CounterHandle h)
+{
+	for (const loom::DebugCounter& c : loom::CaptureDebugState().counters)
+		if (c.handle == h)
+			return !c.sleepers.empty();
+	return false;
+}
+
 TEST_CASE("loom: counters — a wait woken by the last signal returns though the counter is destroyed and its entry reused")
 {
 	loom::Pool pool(loom::PoolConfig{ .workerCount = 1, .maxCounters = 1 });
@@ -5751,9 +5760,8 @@ TEST_CASE("loom: counters — a wait woken by the last signal returns though the
 			loom::WaitFor(c, loom::Help::BlockOnly);
 			phase = 2;
 		});
-		while (phase.load() != 1)
+		while (!SleepsOn(c)) // not before: a wait begun after the destroy would be misuse
 			std::this_thread::yield();
-		std::this_thread::sleep_for(std::chrono::microseconds(200)); // asleep on c
 		loom::Signal(c);
 		loom::DestroyCounter(c);
 		loom::CounterHandle next = loom::CreateCounter(1); // the same entry (maxCounters 1)
@@ -5896,14 +5904,6 @@ struct WaitWokenHeld
 			std::this_thread::yield();
 	}
 };
-
-static bool SleepsOn(loom::CounterHandle h)
-{
-	for (const loom::DebugCounter& c : loom::CaptureDebugState().counters)
-		if (c.handle == h)
-			return !c.sleepers.empty();
-	return false;
-}
 
 TEST_CASE("loom: counters — a wait woken as its counter reached zero returns, however often the entry is reused first")
 {
