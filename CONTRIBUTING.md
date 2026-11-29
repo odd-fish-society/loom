@@ -11,8 +11,9 @@ loom keeps three kinds of branch.
   portable sleep, without thread records and under each sanitizer, Clang in
   release, the allocation-failure sweeps, a
   minute of the stress test, a batch of fuzzer programs (new seeds on each
-  run); and with CMake a GCC Release run, the no-exceptions build and the
-  installed package.
+  run); and with CMake a GCC Release run (with a program mixing files built
+  with and without exceptions), the no-exceptions build and the installed
+  package.
 - **Streams**, `stream/<name>`, are where a feature or a fix is built. Each
   one branches from `dev` and holds one piece of work. CI does not run on a
   push to a stream; to check one on GitHub before it lands, start the Linux

@@ -108,6 +108,7 @@ jobs:
         run: |
           timeout 20m build-cmake/loom_tests
           timeout 15m build-cmake/loom_faults
+          timeout 5m build-cmake/loom_mixed_exceptions
           timeout 10m build-cmake/loom_stress --seconds 30 --quiet
           timeout 15m python3 tests/fuzz/fuzz.py run build-cmake/loom_fuzz --seeds 1-200 --grow \
             --jobs "$(nproc)" --timeout 300 --out build-cmake/fuzz-out

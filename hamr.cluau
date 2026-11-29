@@ -170,6 +170,23 @@ suite:step("embedded", {
 	},
 })
 
+// A program of one file built without exceptions and one with, linked in
+// that order: a callable's exception is caught in both
+// (tests/mixed_exceptions).
+suite:step("mixed-exceptions", {
+	tier = "nightly",
+	doc = "Builds and runs loom_mixed_exceptions: files built with and without exceptions in one program.",
+	resources = { exclusive = true },
+	timeout = 900,
+	budget = 60,
+	run = function(ctx: Context) {
+		const dir = "build-hamr-mixed"
+		ctx:run({ "cmake", "-S", ".", "-B", dir, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", `-DCMAKE_CXX_COMPILER={gcc}` })
+		ctx:run({ "cmake", "--build", dir, "-j", tostring(host.cores()), "--target", "loom_mixed_exceptions" })
+		ctx:run({ `{dir}/loom_mixed_exceptions` })
+	},
+})
+
 // loom as a package: installed and found with find_package, and added with
 // add_subdirectory.
 suite:step("package", {

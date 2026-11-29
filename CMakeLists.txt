@@ -104,6 +104,14 @@ if(LOOM_BUILD_TESTS)
 
     set_tests_properties(loom_tests loom_stress PROPERTIES ENVIRONMENT "TSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/tests/tsan.supp")
 
+    # One program of a file built without exceptions and one with, linked in
+    # that order: a callable's exception is caught in both, whichever copy of
+    # a template the linker kept (tests/mixed_exceptions/shared.h).
+    add_executable(loom_mixed_exceptions tests/mixed_exceptions/without.cpp tests/mixed_exceptions/with.cpp)
+    set_source_files_properties(tests/mixed_exceptions/without.cpp PROPERTIES COMPILE_OPTIONS -fno-exceptions)
+    target_link_libraries(loom_mixed_exceptions PRIVATE loom)
+    add_test(NAME loom_mixed_exceptions COMMAND loom_mixed_exceptions)
+
     add_executable(loom_bench bench/loom_bench.cpp)
     target_link_libraries(loom_bench PRIVATE loom)
 endif()

@@ -317,7 +317,8 @@ The configurations the CI checks also run locally as a
 and tests the GCC release and debug builds and a Clang release, and
 `hamr run --tier nightly` adds the portable sleep, a build without thread
 records, the three sanitizers,
-the no-exceptions embedding and the installed package. It builds with Kiln
+the no-exceptions embedding, a program mixing files built with and without
+exceptions, and the installed package. It builds with Kiln
 (each build's binaries copied into its own `build-kiln-<name>` directory),
 or with CMake in `build-hamr-<name>` with `--set builder=cmake`, and the
 report times every test case. `hamr list` shows each step's budget and recent times.
