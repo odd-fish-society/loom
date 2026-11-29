@@ -3182,12 +3182,16 @@ void ReleaseFuture(FutureStateBase* state) noexcept
 	// futures it was given), which can release another: a chain of a hundred
 	// thousand coroutines, each awaiting the one before, would recurse that
 	// deep. A release inside a destroy only queues; the outermost one on this
-	// thread destroys them in turn.
+	// thread destroys them in turn. The queue is a list through the states
+	// themselves, so it allocates nothing, and its head is a plain pointer:
+	// a thread_local with a destructor may be gone already when a static's
+	// destructor drops a future at exit.
 	static thread_local bool t_Destroying = false;
-	static thread_local std::vector<FutureStateBase*> t_ToDestroy;
+	static thread_local FutureStateBase* t_ToDestroy = nullptr;
 	if (t_Destroying)
 	{
-		LOOM_OR_FATAL("deferring a future's destruction", t_ToDestroy.push_back(state));
+		state->nextToDestroy = t_ToDestroy;
+		t_ToDestroy = state;
 		return;
 	}
 	t_Destroying = true;
@@ -3195,10 +3199,10 @@ void ReleaseFuture(FutureStateBase* state) noexcept
 	{
 		DestroyCounter(state->counter);
 		state->destroy(state);
-		if (t_ToDestroy.empty())
+		if (!t_ToDestroy)
 			break;
-		state = t_ToDestroy.back();
-		t_ToDestroy.pop_back();
+		state = t_ToDestroy;
+		t_ToDestroy = state->nextToDestroy;
 	}
 	t_Destroying = false;
 }

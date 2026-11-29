@@ -458,6 +458,8 @@ namespace detail {
 		// the last one to finish reading.
 		std::atomic<void*> mover{ nullptr };
 		void (*destroy)(FutureStateBase*) noexcept = nullptr;
+		// The next state a thread has yet to destroy (see ReleaseFuture).
+		FutureStateBase* nextToDestroy = nullptr;
 		bool             broken = false; // completed without a value (also `error`, with exceptions)
 		// There in every build, so the layout does not depend on whether
 		// exceptions are on: a program may mix code built either way, and a

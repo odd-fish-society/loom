@@ -4823,6 +4823,39 @@ TEST_CASE("loom: coroutines — co_await moves out a type whose copy cannot be m
 	CHECK(TakeWhileRead(readersDone).Get() == 1000);
 	CHECK(readersDone.load() == 1);
 }
+namespace {
+	loom::Future<int> PlusOne(loom::Future<int> in)
+	{
+		const int v = co_await in;
+		co_return v + 1;
+	}
+	// A thread's cache of futures, made before loom first defers a destroy on
+	// that thread, so destroyed after loom's own thread_locals as it exits.
+	struct FutureCache
+	{
+		std::vector<loom::Future<int>> futures;
+		~FutureCache() { futures.clear(); }
+	};
+}
+
+TEST_CASE("loom: futures — dropped from a thread_local's destructor, after loom's own are gone")
+{
+	// Destroying a coroutine's state releases the future it was given, from
+	// inside that destroy: loom queued it on a thread_local vector, which a
+	// thread exiting (or exit, for the main thread) may have destroyed
+	// already. AddressSanitizer saw the write into the freed vector.
+	loom::Pool pool(loom::PoolConfig{ .workerCount = 2 });
+	std::thread([] {
+		thread_local FutureCache cache;
+		cache.futures.reserve(4);
+		{
+			loom::Future<int> f = PlusOne(loom::Async([] { return 1; }));
+			CHECK(f.Get() == 2);
+		}
+		cache.futures.push_back(PlusOne(loom::Async([] { return 2; })));
+		CHECK(cache.futures.back().Get() == 3);
+	}).join();
+}
 #endif // LOOM_COROUTINES
 
 namespace {
