@@ -43,6 +43,39 @@ any later version, check these:
   continuations to read the value instead of copying it, and main-thread
   work runs only on the thread that made the pool.
 
+## 0.21.2 (2026-11-29): a woken wait, a thread's exit, and mixed exception builds
+
+Fixes:
+
+- A WaitFor woken as its counter reached zero could wait on another
+  counter instead of returning. If the counter was destroyed and its entry
+  reused 4,095 times before the woken thread looked again, which takes
+  only a few thousand creates and destroys with a small `maxCounters`,
+  the handle's 12-bit generation had come round to the same value and the
+  wait took the new counter for its own. Each entry now counts its
+  lifetimes in 64 bits and a wait compares that count; handles are
+  unchanged.
+- In a build without futexes, a thread's sleep state (a mutex and a
+  condition variable) was destroyed when the thread exited, so a
+  `thread_local` made before the thread first slept, destroyed after it,
+  could wait on destroyed objects in its destructor. The state is now made
+  on the first sleep and never destroyed; none of loom's `thread_local`s
+  has a destructor.
+- A program with some files built with exceptions and some without could
+  lose a callable's exception, or end on it. Futures and ParallelSort
+  caught exceptions in header code that differed between the two builds,
+  and where two files used the same callable or comparator type the
+  linker kept one of the two bodies, by link order. The catching now
+  happens inside the library, so it depends only on how loom was built. A
+  new test program, `loom_mixed_exceptions`, builds a file each way and
+  runs in CI and in hamr.
+- A test of reused counter entries assumed its waiter was asleep after
+  200 microseconds; under a sanitizer it sometimes was not and the test
+  ended on a destroyed counter. It now waits until the debug dump shows
+  the waiter asleep.
+
+What existing callers may notice: nothing in the API or its behaviour.
+
 ## 0.21.1 (2026-11-29): loom builds with Kiln
 
 loom builds with [Kiln](https://github.com/odd-fish-society/kiln) 0.4 or
