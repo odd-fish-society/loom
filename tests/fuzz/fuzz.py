@@ -165,9 +165,13 @@ def cmd_shrink(a):
                     if fails(unparse(cand)):
                         best, progress = cand, True
                         print("op %d -> %s" % (oi, cand[ei][1][oi]), file=sys.stderr)
-            # Pool settings: workers, dedicated threads, limiters, drain.
-            for fi, smaller in ((0, lambda v: str(int(v) // 2)), (4, lambda v: str(int(v) - 1)), (5, lambda v: str(max(2, int(v) - 1))),
-                                (6, lambda v: "0")):
+            # Pool settings: workers, dedicated threads, limiters, drain, then
+            # the epoch's extra features one bit at a time (field 8, when present).
+            flagDrops = [(8, (lambda bit: lambda v: str(int(v) & ~bit))(1 << k)) for k in range(5)]
+            for fi, smaller in [(0, lambda v: str(int(v) // 2) if int(v) > 0 else v), (4, lambda v: str(int(v) - 1)),
+                                (5, lambda v: str(max(2, int(v) - 1))), (6, lambda v: "0")] + flagDrops:
+                if fi >= len(best[ei][0]):
+                    continue
                 v = best[ei][0][fi]
                 nv = smaller(v)
                 if nv != v and int(nv) >= 0:

@@ -43,6 +43,7 @@
 // Exit status 0 when every check passed, 1 when one failed; a hang aborts.
 // fuzz.py runs many seeds in parallel and shrinks failures.
 #include "loom/loom.h"
+#include "loom/loom_profiler_shim.h"
 
 #include <algorithm>
 #include <array>
@@ -144,6 +145,74 @@ struct FuzzError
 	int id;
 };
 
+// ---- Hooks: the profiler shim's and PoolConfig::onThreadStart --------------------
+//
+// Zones: every begin on a thread is matched by an end on the same thread,
+// in nesting order (a task helped inside a wait is inside the waiting task),
+// with the handle its begin returned, its name id and tag, and on the hook
+// the begin went to (loom_profiler_shim.h: "A zone's end goes to the hook its
+// begin went to"). States: 0 waiting, 1 helping, 2 the wait ended (or 1, back
+// in a helped task): after 2 comes 0, after 1 comes 0, after 0 comes 1 or 2.
+// The state hook is only ever swapped between two non-null functions, so a
+// thread's sequence has no gaps once it has started.
+
+struct ZoneRec
+{
+	int hook;
+	uint64_t handle;
+	uint32_t nameId;
+	uint8_t tag;
+};
+thread_local std::vector<ZoneRec> t_Zones;
+thread_local int t_LastState = -1;
+std::atomic<uint64_t> g_ZoneNext{ 1 };
+std::atomic<int64_t> g_ZoneOpen[2] = {};
+std::atomic<int64_t> g_ZoneCalls{ 0 }, g_StateCalls{ 0 };
+std::atomic<int> g_ThreadStarts{ 0 };
+
+template <int H>
+uint64_t ZoneHook(int threadIndex, uint32_t nameId, uint8_t tag, const char* name, bool begin, uint64_t handle)
+{
+	g_ZoneCalls.fetch_add(1, std::memory_order_relaxed);
+	CHECK(threadIndex == loom::CurrentThreadIndex(), "zone hook: thread index %d, the caller's is %d", threadIndex, loom::CurrentThreadIndex());
+	CHECK(name != nullptr, "zone hook: a null name");
+	if (begin)
+	{
+		const uint64_t h = g_ZoneNext.fetch_add(1, std::memory_order_relaxed);
+		t_Zones.push_back({ H, h, nameId, tag });
+		g_ZoneOpen[H].fetch_add(1, std::memory_order_relaxed);
+		return h;
+	}
+	CHECK(!t_Zones.empty(), "zone hook %d: an end (handle %llu) with no zone open on this thread", H, (unsigned long long)handle);
+	if (!t_Zones.empty())
+	{
+		const ZoneRec z = t_Zones.back();
+		t_Zones.pop_back();
+		CHECK(z.hook == H && z.handle == handle && z.nameId == nameId && z.tag == tag,
+			"zone end on hook %d handle %llu name %u tag %u; innermost open zone began on hook %d handle %llu name %u tag %u", H,
+			(unsigned long long)handle, nameId, (unsigned)tag, z.hook, (unsigned long long)z.handle, z.nameId, (unsigned)z.tag);
+		g_ZoneOpen[z.hook].fetch_sub(1, std::memory_order_relaxed);
+	}
+	return 0;
+}
+
+template <int H>
+void StateHook(int threadIndex, uint8_t state)
+{
+	g_StateCalls.fetch_add(1, std::memory_order_relaxed);
+	CHECK(threadIndex == loom::CurrentThreadIndex(), "state hook: thread index %d, the caller's is %d", threadIndex, loom::CurrentThreadIndex());
+	CHECK(state <= 2, "state hook: state %u", (unsigned)state);
+	const int last = t_LastState;
+	if (last >= 0)
+	{
+		const bool ok = (last == 2 && state == 0) || (last == 1 && state == 0) || (last == 0 && (state == 1 || state == 2));
+		CHECK(ok, "state hook: %d after %d on thread %d", (int)state, last, threadIndex);
+	}
+	t_LastState = state;
+}
+
+void OnThreadStart() { g_ThreadStarts.fetch_add(1, std::memory_order_relaxed); }
+
 // ---- Threads ---------------------------------------------------------------------
 
 enum class Role : uint8_t { Pool, Main, Outside };
@@ -153,6 +222,7 @@ thread_local int t_DedSlot = -1;
 std::thread::id g_MainTid;
 // Instrumented task bodies running on pool threads right now (a park checks it).
 std::atomic<int> g_PoolRunning{ 0 };
+std::atomic<int> g_PoolRunningOn[256] = {}; // by thread index, for a park check's message
 // A global clock of submissions and limit changes, for the limiter check.
 std::atomic<uint64_t> g_Seq{ 1 };
 
@@ -218,6 +288,7 @@ struct Ded
 	bool lane = false;
 	bool steal = false;
 	std::thread::id tid;
+	std::atomic<int> index{ -1 }; // its CurrentThreadIndex, from the probe
 	int users = 0; // operations still running that may submit to it (main thread only)
 	bool alive = true;
 };
@@ -282,6 +353,8 @@ struct Env
 	Lim* blockers = nullptr;
 	std::set<uint32_t> dedIdsSeen;
 	int opIndex = 0;
+	std::atomic<int> spareLimiters{ 0 }; // what PoolConfig::maxLimiters leaves for work that makes its own
+	std::atomic<int> dedRegistered{ 0 }; // threads registered this epoch (lanes too, outside threads' own too), for onThreadStart
 };
 Env* g_Env = nullptr;
 
@@ -292,6 +365,8 @@ struct Place
 	int ded = -1;
 	Priority pri = Priority::Normal;
 	int lim = -1;
+	uint32_t nameId = 0; // profiler metadata: the zone hook and the debug dump see it
+	uint8_t tag = 0;
 };
 
 enum : unsigned
@@ -347,6 +422,11 @@ Place RandomPlace(Rng& r, unsigned flags, int ownDed = -1, std::vector<int>* use
 		if (!ok.empty())
 			p.lim = ok[r.Below((uint32_t)ok.size())];
 	}
+	if (r.Chance(0.4))
+	{
+		p.nameId = 1 + r.Below(1000);
+		p.tag = (uint8_t)r.Below(256);
+	}
 	return p;
 }
 
@@ -359,6 +439,8 @@ loom::TaskDesc Desc(const Place& p)
 	d.priority = p.pri;
 	if (p.lim >= 0)
 		d.limiter = g_Env->lims[(size_t)p.lim]->h;
+	d.nameId = p.nameId;
+	d.profilerTag = p.tag;
 	return d;
 }
 
@@ -393,7 +475,10 @@ public:
 		CheckPlace(p, what);
 		m_Pool = t_Role == Role::Pool;
 		if (m_Pool)
+		{
 			g_PoolRunning.fetch_add(1, std::memory_order_seq_cst);
+			g_PoolRunningOn[loom::CurrentThreadIndex() & 255].fetch_add(1);
+		}
 		if (p.lim >= 0)
 		{
 			m_Lim = g_Env->lims[(size_t)p.lim].get();
@@ -422,7 +507,10 @@ public:
 			m_Lim->running.fetch_sub(1, std::memory_order_seq_cst);
 		}
 		if (m_Pool)
+		{
+			g_PoolRunningOn[loom::CurrentThreadIndex() & 255].fetch_sub(1);
 			g_PoolRunning.fetch_sub(1, std::memory_order_seq_cst);
+		}
 	}
 	TaskScope(const TaskScope&) = delete;
 	TaskScope& operator=(const TaskScope&) = delete;
@@ -433,6 +521,43 @@ private:
 	uint32_t m_Unit = loom::kNoUnit;
 	bool m_Pool = false;
 };
+
+// A running task reads the debug state and finds itself: its own thread's
+// row (loom.h: "The tasks this thread is inside ... The innermost one's name
+// and counter") names the task, its counter and its limiter, and its region
+// when it was submitted inside an Isolated region that isolates.
+const char* TaskName(uint32_t id)
+{
+	static const char* const names[] = { "alpha", "beta", "gamma", nullptr, "a longer task name, for the dump's columns" };
+	return names[id % 5];
+}
+
+void SelfDebugCheck(const Place& p, CounterHandle sig, bool inRegion, const char* what)
+{
+	if (t_Role == Role::Outside)
+		return; // outside threads have no row
+	loom::DebugState st = loom::CaptureDebugState();
+	const std::string text = loom::FormatDebugState(st, (p.nameId & 1) ? &TaskName : nullptr);
+	CHECK(!text.empty(), "%s: an empty debug dump", what);
+	CHECK(!st.threads.empty() && st.threads[0].isMain, "%s: the debug state does not list the main thread first", what);
+	if (!st.threadRecords || st.busy)
+		return;
+	const int self = loom::CurrentThreadIndex();
+	const loom::DebugThread* row = nullptr;
+	for (const loom::DebugThread& t : st.threads)
+		if (t.index == self && (t.isMain == (std::this_thread::get_id() == g_MainTid)))
+			row = &t;
+	CHECK(row != nullptr, "%s: the debug state has no row for this thread (index %d)", what, self);
+	if (!row)
+		return;
+	CHECK(row->runningDepth >= 1, "%s: own row shows runningDepth %d inside a task", what, row->runningDepth);
+	CHECK(row->runningNameId == p.nameId, "%s: own row's innermost task name %u, this task's %u", what, row->runningNameId, p.nameId);
+	CHECK(row->runningSignals == sig, "%s: own row's innermost task signals %u, this task's %u", what, (uint32_t)row->runningSignals, (uint32_t)sig);
+	const loom::LimiterHandle lim = p.lim >= 0 ? g_Env->lims[(size_t)p.lim]->h : loom::kInvalidLimiter;
+	CHECK(row->runningLimiter == lim, "%s: own row's limiter %u, this task's %u", what, (uint32_t)row->runningLimiter, (uint32_t)lim);
+	if (inRegion)
+		CHECK(row->region != 0, "%s: a task of an isolating region shows region 0 in its own row", what);
+}
 
 // ---- Waiting -------------------------------------------------------------------------
 
@@ -510,10 +635,11 @@ enum OpKind : int
 	kOpDebug,
 	kOpBigFan,
 	kOpOnDedicated,
+	kOpHooks,
 	kOpCount
 };
 const char* kOpNames[kOpCount] = { "dag", "work", "futures", "coro", "graph-async", "register", "unregister", "park",
-	"outside", "limits", "help", "debug", "bigfan", "on-dedicated" };
+	"outside", "limits", "help", "debug", "bigfan", "on-dedicated", "hooks" };
 
 struct OpSpec
 {
@@ -591,10 +717,18 @@ struct Leaf
 	std::atomic<int> runs{ 0 };
 	int id = 0;
 	int op = 0;
+	CounterHandle sig = loom::kInvalidCounter;
+	bool inRegion = false;
 	void Run()
 	{
 		CHECK(runs.fetch_add(1) == 0, "fork-join leaf %d ran twice", id);
 		TaskScope scope(place, tick, "fork-join leaf");
+		const uint64_t h = Hash(subSeed, 0x5e1f);
+		if (h % 32 == 0)
+			SelfDebugCheck(place, sig, inRegion, "fork-join leaf");
+		// A main-thread task pumps the main queue itself (nested pumps), unless it holds a unit.
+		if ((h >> 8) % 8 == 0 && place.aff == Affinity::MainThread && place.lim < 0)
+			loom::PumpMainThreadTasks();
 		if (sub > 0)
 			RunWork(subSeed, sub, subCtx);
 		else
@@ -625,6 +759,7 @@ void WorkForkJoin(Rng& r, int size, const WorkCtx& ctx)
 	}
 	const bool cancel = r.Chance(0.1);
 	const int extra = r.Chance(0.2) ? r.Range(1, 3) : 0;
+	const bool pollInRegion = r.Chance(0.3); // mode 2: TryHelp and PumpMainThreadTasks inside the region first
 	std::vector<std::unique_ptr<Leaf>> leaves;
 	for (int i = 0; i < k; i++)
 	{
@@ -649,6 +784,8 @@ void WorkForkJoin(Rng& r, int size, const WorkCtx& ctx)
 		{
 			loom::TaskDesc d = Desc(leaf->place);
 			d.signals = c;
+			leaf->sig = c;
+			leaf->inRegion = mode == 2 && g_Env->workers > 0;
 			leaf->tick = Tick();
 			Leaf* p = leaf.get();
 			loom::Submit([p] { p->Run(); }, d);
@@ -666,6 +803,8 @@ void WorkForkJoin(Rng& r, int size, const WorkCtx& ctx)
 		{
 			loom::Isolated([&] {
 				submitAll();
+				if (pollInRegion)
+					HelpUntil([&] { return loom::Count(c) == 0; });
 				loom::WaitFor(c);
 			});
 		}
@@ -1176,9 +1315,18 @@ void BuildGraph(loom::TaskGraph& g, GraphModel& m, Rng& r, int n, unsigned flags
 }
 
 // After a run that ended: every node once unless skipped by a throw; a node after a thrower is skipped.
-void CheckGraphRun(GraphModel& m, int runIndex, std::optional<FuzzError> got, const char* what)
+void CheckGraphRun(GraphModel& m, int runIndex, std::optional<FuzzError> got, const char* what, bool precancelled = false)
 {
 	const int n = (int)m.nodes.size();
+	if (precancelled)
+	{
+		// A run "behaves as one task": its counter cancelled before it was submitted, no node runs.
+		for (int i = 0; i < n; i++)
+			CHECK(m.nodes[(size_t)i]->runsThisRun.exchange(0) == 0, "%s: node %d ran although the run's counter was cancelled before Submit", what, i);
+		CHECK(!got, "%s: a run with a cancelled counter rethrew", what);
+		m.badOrder.store(0);
+		return;
+	}
 	std::vector<char> ran(n), after(n, 0);
 	bool anyThrew = false;
 	for (int i = 0; i < n; i++)
@@ -1759,6 +1907,12 @@ void WorkCoro(Rng& r, int size, const WorkCtx& ctx)
 
 // ---- PerThread ----
 
+// One PerThread for the whole program, across pools: a later pool's threads
+// take the indices of exited ones and carry on with their cells ("a
+// partial keeps adding up"); summed once the last pool is gone.
+loom::PerThread<int64_t> g_ProgramPT;
+std::atomic<int64_t> g_ProgramPTWant{ 0 };
+
 void WorkPerThread(Rng& r, int size, const WorkCtx& ctx)
 {
 	(void)ctx;
@@ -1773,6 +1927,7 @@ void WorkPerThread(Rng& r, int size, const WorkCtx& ctx)
 		int64_t& mine = pt.Local();
 		for (size_t i = b; i < e; i++)
 			mine += (int64_t)i;
+		g_ProgramPT.Local() += (int64_t)(e - b);
 		CHECK(&pt.Local() == &mine, "PerThread::Local moved within a task");
 		if (onMain && t_Role != Role::Outside)
 		{
@@ -1782,6 +1937,7 @@ void WorkPerThread(Rng& r, int size, const WorkCtx& ctx)
 				clash++;
 		}
 	});
+	g_ProgramPTWant.fetch_add((int64_t)n);
 	int64_t sum = 0;
 	pt.ForEach([&](int64_t& x) { sum += x; });
 	const int64_t want = (int64_t)(n * (n ? n - 1 : 0) / 2) + exemplar * (int64_t)pt.Size();
@@ -1789,6 +1945,357 @@ void WorkPerThread(Rng& r, int size, const WorkCtx& ctx)
 	CHECK(clash.load() == 0, "two live threads shared a CurrentThreadIndex");
 	pt.Clear();
 	CHECK(pt.Size() == 0, "PerThread::Clear left %zu cells", pt.Size());
+}
+
+// ---- A limiter of its own: made, used, changed from its own tasks, destroyed ----
+//
+// The work's tasks take a limiter made for it (any affinity the context
+// allows), some change its limit from inside, and it is destroyed as soon as
+// the wait returns (DestroyLimiter "asserts none of its tasks is live").
+
+void WorkLimited(Rng& r, int size, const WorkCtx& ctx)
+{
+	bool have = false;
+	if (!ctx.noLim)
+	{
+		if (g_Env->spareLimiters.fetch_sub(1) > 0)
+			have = true;
+		else
+			g_Env->spareLimiters.fetch_add(1);
+	}
+	if (!have)
+		return WorkForkJoin(r, size, ctx);
+	struct GiveBack
+	{
+		~GiveBack() { g_Env->spareLimiters.fetch_add(1); }
+	} giveBack;
+	// Ordered: a limit of 1, nothing changed, the first task holding the unit
+	// until all are submitted, so the hand-offs follow the doc exactly: "the
+	// task that finishes hands its unit to the next one: High tasks first,
+	// otherwise in the order they became runnable".
+	const bool ordered = r.Chance(0.3);
+	const uint32_t limit0 = ordered ? 1u : (uint32_t)r.Range(1, 4);
+	loom::ScopedLimiter lim(limit0);
+	struct Model
+	{
+		std::mutex mu;
+		uint32_t current = 0;
+		std::atomic<uint32_t> maxEver{ 0 };
+		std::atomic<int> running{ 0 };
+		std::atomic<uint8_t> busy[64] = {};
+		std::atomic<int> bad{ 0 };
+		loom::LimiterHandle h{};
+		void Set(uint32_t v)
+		{
+			std::lock_guard<std::mutex> lock(mu);
+			if (v > maxEver.load())
+				maxEver.store(v);
+			loom::SetLimit(h, v);
+			current = v;
+		}
+	} m;
+	m.current = limit0;
+	m.maxEver = limit0;
+	m.h = lim;
+	struct T
+	{
+		Place place;
+		uint32_t setTo = 0;
+		bool gated = false;
+		int index = 0;
+		std::atomic<int> runs{ 0 };
+	};
+	WorkCtx child = ctx;
+	child.nested = true;
+	const int k = r.Range(1, 3 + size);
+	std::vector<std::unique_ptr<T>> ts;
+	for (int i = 0; i < k; i++)
+	{
+		auto t = std::make_unique<T>();
+		t->place = RandomPlace(r, PlaceFlags(child, true) & ~(unsigned)(kLeafLim | kOuterLim), OwnDed(ctx));
+		t->place.lim = -1;
+		t->setTo = r.Chance(0.25) ? (uint32_t)r.Range(1, 6) : 0;
+		t->gated = r.Chance(0.3);
+		if (ordered)
+		{
+			t->setTo = 0;
+			t->gated = false;
+		}
+		t->index = i;
+		ts.push_back(std::move(t));
+	}
+	uint32_t setHere = r.Chance(0.3) ? (uint32_t)r.Range(1, 6) : 0;
+	if (ordered)
+		setHere = 0;
+	std::atomic<bool> released{ !ordered };
+	std::mutex orderMu;
+	std::vector<int> order;
+	loom::ScopedCounter c(k), gate(1);
+	for (auto& t : ts)
+	{
+		loom::TaskDesc d = Desc(t->place);
+		d.limiter = lim;
+		d.signals = c;
+		if (t->gated)
+			d.waitsFor = gate;
+		T* tp = t.get();
+		Model* mp = &m;
+		struct OrderRec
+		{
+			std::atomic<bool>* released;
+			std::mutex* mu;
+			std::vector<int>* order;
+		};
+		OrderRec* orec = new OrderRec{ &released, &orderMu, &order }; // freed by the task
+		loom::Submit([tp, mp, orec] {
+			tp->runs++;
+			{
+				std::lock_guard<std::mutex> lock(*orec->mu);
+				orec->order->push_back(tp->index);
+			}
+			while (!orec->released->load())
+				std::this_thread::yield();
+			delete orec;
+			CheckPlace(tp->place, "own-limiter task");
+			const bool pool = t_Role == Role::Pool;
+			if (pool)
+				g_PoolRunning.fetch_add(1);
+			const int running = mp->running.fetch_add(1) + 1;
+			const uint32_t unit = loom::CurrentLimiterUnit();
+			const uint32_t cap = mp->maxEver.load();
+			bool mine = false;
+			if ((uint32_t)running > cap || unit >= cap || unit >= 64)
+				mp->bad++;
+			else if (mp->busy[unit].exchange(1) != 0)
+				mp->bad++;
+			else
+				mine = true;
+			if (tp->setTo)
+				mp->Set(tp->setTo);
+			SpinFor(800);
+			CHECK(loom::CurrentLimiterUnit() == unit, "own-limiter task: its unit changed during the run");
+			if (mine)
+				mp->busy[unit].store(0);
+			mp->running.fetch_sub(1);
+			if (pool)
+				g_PoolRunning.fetch_sub(1);
+		}, d);
+	}
+	if (setHere)
+		m.Set(setHere);
+	released.store(true);
+	SpinFor(300);
+	loom::Signal(gate);
+	WaitCounter(c, r.Chance(0.5) ? WaitKind::Help : WaitKind::Timed, r, "own-limiter work");
+	if (ordered)
+	{
+		// High ones newest first: each goes to the front of the waiting list
+		// (docs/design.md, Limiters: "a High task at the front").
+		std::vector<int> want{ 0 };
+		for (int i = k - 1; i >= 1; i--)
+			if (ts[(size_t)i]->place.pri == Priority::High)
+				want.push_back(i);
+		for (int i = 1; i < k; i++)
+			if (ts[(size_t)i]->place.pri != Priority::High)
+				want.push_back(i);
+		std::string got, exp;
+		for (int i : order)
+			got += std::to_string(i) + (ts[(size_t)i]->place.pri == Priority::High ? "H " : " ");
+		for (int i : want)
+			exp += std::to_string(i) + " ";
+		CHECK(order == want, "a limit-1 limiter ran its tasks in the order %s, want %s", got.c_str(), exp.c_str());
+	}
+	for (auto& t : ts)
+		CHECK(t->runs.load() == 1, "own-limiter task ran %d times", t->runs.load());
+	CHECK(m.bad.load() == 0, "own-limiter work: %d tasks over the highest limit (%u) or with a bad or shared unit", m.bad.load(), m.maxEver.load());
+	CHECK(loom::HeldUnits(lim) == 0, "own limiter holds %u units once its tasks' wait returned", loom::HeldUnits(lim));
+	CHECK(loom::WaitingTasks(lim) == 0, "own limiter has %u waiting tasks once its tasks' wait returned", loom::WaitingTasks(lim));
+	CHECK(loom::Limit(lim) == m.current, "own limiter: Limit %u, last set %u", loom::Limit(lim), m.current);
+}
+
+// ---- Work inside an Isolated region, entered from whatever thread runs it ----
+
+// This thread's region as its own debug row shows it; -1 when unknown (no
+// row: an outside thread; thread records compiled out; a table busy).
+int OwnRegion()
+{
+	if (t_Role == Role::Outside)
+		return -1;
+	const loom::DebugState st = loom::CaptureDebugState();
+	if (!st.threadRecords || st.busy)
+		return -1;
+	const bool main = std::this_thread::get_id() == g_MainTid;
+	for (const loom::DebugThread& t : st.threads)
+		if (t.index == loom::CurrentThreadIndex() && t.isMain == main)
+			return t.region;
+	return -2; // no row for a pool or main thread
+}
+
+struct IsolatedThrow
+{
+};
+
+void WorkIsolated(Rng& r, int size, const WorkCtx& ctx)
+{
+	// The region shows in this thread's row while it is in it (none with no
+	// workers: "With no workers a region does not isolate, and none is
+	// shown"), and the outer one again once it ends, a throw included.
+	const bool look = r.Chance(0.3);
+	const bool throws = r.Chance(0.2);
+	const int before = look ? OwnRegion() : -1;
+	CHECK(before != -2, "Isolated: no debug row for this thread");
+	WorkCtx inner = ctx;
+	inner.depth++;
+	inner.noLim = true;
+	inner.noDed = true;
+	inner.canBlock = false;
+	inner.noMain = inner.noMain || std::this_thread::get_id() != g_MainTid;
+	const uint64_t seed = r.Fork();
+	const bool pump = r.Chance(0.3);
+	try
+	{
+		loom::Isolated([&] {
+			if (const int in = look && before >= 0 ? OwnRegion() : -1; in != -1)
+			{
+				if (g_Env->workers > 0)
+					CHECK(in > 0 && in != before, "Isolated: own row shows region %d inside a new region (outside it, %d)", in, before);
+				else
+					CHECK(in == 0, "Isolated with no workers: own row shows region %d", in);
+			}
+			RunWork(seed, std::max(1, size - 1), inner);
+			if (pump)
+				HelpUntil([n = 0]() mutable { return ++n > 3; });
+			if (throws)
+				throw IsolatedThrow{};
+		});
+		CHECK(!throws, "Isolated: the region's exception did not come out");
+	}
+	catch (const IsolatedThrow&)
+	{
+		CHECK(throws, "Isolated: an exception from nowhere");
+	}
+	if (look && before >= 0)
+	{
+		const int after = OwnRegion();
+		CHECK(after == before || after == -1, "Isolated: own row shows region %d after the region ended, %d before it (threw %d)", after, before, (int)throws);
+	}
+}
+
+// ---- Futures of void: Async, Then through void, gated steps, a void promise ----
+
+#if defined(LOOM_COROUTINES)
+loom::Future<void> VoidCoro(loom::Future<void>* in, CounterHandle a, CounterHandle b, loom::TaskDesc opts, bool withOpts, Place place,
+	std::atomic<int>* out)
+{
+	co_await *in;
+	if (withOpts)
+	{
+		co_await loom::After({ a, b }, opts);
+		CheckResumedOn(place, "void coroutine after After(list, opts)");
+	}
+	else
+		co_await loom::After({ a, b });
+	CHECK(loom::Count(a) == 0 && loom::Count(b) == 0, "void coroutine resumed before its counters were zero");
+	out->fetch_add(1);
+}
+#endif
+
+void WorkVoidFutures(Rng& r, int size, const WorkCtx& ctx)
+{
+	const unsigned flags = PlaceFlags(ctx, true);
+	const int ded = OwnDed(ctx);
+	const int steps = r.Range(0, 2 + size / 4);
+	const int throwAt = r.Chance(0.15) ? r.Range(0, steps) : -1;
+	const bool gated = r.Chance(0.5);
+	std::vector<Place> places;
+	std::vector<uint8_t> gatedStep;
+	for (int i = 0; i <= steps; i++)
+	{
+		places.push_back(RandomPlace(r, flags, ded));
+		gatedStep.push_back(gated && r.Chance(0.5));
+	}
+	loom::ScopedCounter gate(1);
+	const CounterHandle gh = gate.Get();
+	std::atomic<bool> open{ false };
+	std::atomic<int> early{ 0 }, order{ 0 };
+	std::vector<std::atomic<int>> seen(steps + 1);
+	for (auto& x : seen)
+		x.store(-1);
+	std::vector<uint64_t> ticks(steps + 1);
+	const int op = ctx.op;
+	auto step = [&](int i) {
+		TaskScope scope(places[(size_t)i], ticks[(size_t)i], "void future step");
+		if (gatedStep[(size_t)i] && !open.load())
+			early++;
+		seen[(size_t)i].store(order.fetch_add(1));
+		if (i == throwAt)
+			throw FuzzError{ op, i };
+	};
+	auto desc = [&](int i) {
+		loom::TaskDesc d = Desc(places[(size_t)i]);
+		if (gatedStep[(size_t)i] && i == 0 && (places[0].nameId & 2))
+			d.waitsFor = gh; // Async (not Then) may take a waitsFor
+		else if (gatedStep[(size_t)i])
+			d.waitsForAll = std::span<const CounterHandle>(&gh, 1);
+		ticks[(size_t)i] = Tick();
+		return d;
+	};
+	loom::Future<void> f = loom::Async([&step] { step(0); }, desc(0));
+	for (int i = 1; i <= steps; i++)
+		f = f.Then([&step, i] { step(i); }, desc(i));
+	loom::Future<int64_t> last = f.Then([&order] { return (int64_t)order.load(); });
+	// A void promise set by a task.
+	loom::Promise<void> pr;
+	loom::Future<void> pf = pr.GetFuture();
+	loom::Submit([pr = std::move(pr)]() mutable { SpinFor(200); pr.SetValue(); });
+#if defined(LOOM_COROUTINES)
+	std::atomic<int> coroDone{ 0 };
+	const bool coro = r.Chance(0.5);
+	loom::ScopedCounter ca(coro ? 2 : 0), cb(coro ? 1 : 0);
+	loom::Future<void> cf;
+	if (coro)
+	{
+		const Place cp = RandomPlace(r, flags, ded);
+		const bool withOpts = r.Chance(0.5);
+		cf = VoidCoro(&pf, ca, cb, Desc(cp), withOpts, cp, &coroDone);
+		for (int i = 0; i < 2; i++)
+		{
+			loom::TaskDesc d;
+			d.signals = ca;
+			loom::Submit([] { SpinFor(300); }, d);
+		}
+		loom::Signal(cb);
+	}
+#endif
+	SpinFor(500);
+	open.store(true);
+	loom::Signal(gate);
+	try
+	{
+		const int64_t n = last.Get();
+		CHECK(throwAt < 0 && n == steps + 1, "void future chain: %lld steps ran, want %d (throw at %d)", (long long)n, steps + 1, throwAt);
+	}
+	catch (const FuzzError& e)
+	{
+		CHECK(throwAt >= 0 && e.id == throwAt && e.op == op, "void future chain: error from step %d, want %d", e.id, throwAt);
+	}
+	for (int i = 0; i <= steps; i++)
+	{
+		const int at = seen[(size_t)i].load();
+		const bool should = throwAt < 0 || i <= throwAt;
+		CHECK(should == (at >= 0), "void future step %d ran %d, want %d (throw at %d)", i, (int)(at >= 0), (int)should, throwAt);
+		CHECK(at < 0 || at == i, "void future step %d ran in place %d", i, at);
+	}
+	CHECK(early.load() == 0, "void future chain: %d steps ran before the counter in their waitsForAll was zero", early.load());
+	pf.Get();
+	CHECK(pf.IsReady(), "void promise future not ready after Get");
+#if defined(LOOM_COROUTINES)
+	if (coro)
+	{
+		cf.Get();
+		CHECK(coroDone.load() == 1, "void coroutine did not run to its end");
+	}
+#endif
 }
 
 // ---- Dispatch ----
@@ -1799,6 +2306,7 @@ void WorkPerThread(Rng& r, int size, const WorkCtx& ctx)
 // only spins, or a small pool's counters would run out. Well past loom's
 // own bound (16 waits), so its inline paths still run.
 constexpr int kMaxNesting = 24;
+std::atomic<int64_t> g_KindRuns[13] = {}; // what ran, for --verbose's coverage line
 thread_local int t_Nesting = 0;
 
 void RunWork(uint64_t seed, int size, const WorkCtx& given)
@@ -1816,7 +2324,8 @@ void RunWork(uint64_t seed, int size, const WorkCtx& given)
 	Rng r(seed);
 	size = std::max(1, size);
 	WorkCtx ctx = given;
-	const int kind = (int)r.Below(10);
+	const int kind = (int)r.Below(13);
+	g_KindRuns[kind].fetch_add(1, std::memory_order_relaxed);
 	switch (kind)
 	{
 	case 0: case 1: WorkForkJoin(r, size, ctx); break;
@@ -1832,6 +2341,14 @@ void RunWork(uint64_t seed, int size, const WorkCtx& given)
 		if (r.Chance(0.7)) { WorkCoro(r, size, ctx); break; }
 #endif
 		WorkPerThread(r, size, ctx);
+		break;
+	case 10: WorkLimited(r, size, ctx); break;
+	case 11: WorkVoidFutures(r, size, ctx); break;
+	case 12:
+		if (ctx.depth < 3)
+			WorkIsolated(r, size, ctx);
+		else
+			WorkForkJoin(r, size, ctx);
 		break;
 	}
 }
@@ -1904,6 +2421,7 @@ struct DagOp : Pending
 	bool joined = false;
 	std::unique_ptr<Outside> signaller;
 	Rng rng{ 0 };
+	size_t batchCap = 8; // Submit(span) batches of up to this many (past 32: several groups)
 
 	void Generate(Rng& r, int size);
 	void Start();
@@ -2046,6 +2564,8 @@ void DagOp::Generate(Rng& r, int size)
 	const int K = r.Range(1, std::min(40, 2 + size));
 	const int N = r.Range(1, 3 + size * 3);
 	pure = g_Env->workers >= 1 && r.Chance(0.25) && g_BlockOnly;
+	batchCap = r.Chance(0.5) ? 8 : r.Chance(0.5) ? 40 : 2000;
+	const bool rawHeavy = batchCap > 8 && r.Chance(0.6);
 	for (int c = 0; c < K; c++)
 	{
 		auto ctr = std::make_unique<DagCounter>();
@@ -2099,7 +2619,7 @@ void DagOp::Generate(Rng& r, int size)
 			if (level + 1 < K && r.Chance(0.05))
 				t->cancel = r.Range(level + 1, K - 1);
 		}
-		const int kind = (int)r.Below(5);
+		const int kind = rawHeavy && r.Chance(0.7) ? (int)kRawBatch : (int)r.Below(5);
 		t->call = (CallKind)kind;
 		const int id = t->id;
 		tasks.push_back(std::move(t));
@@ -2201,7 +2721,7 @@ void DagOp::Start()
 		DagTask& t = *tasks[(size_t)id];
 		t.submitted.store(true);
 		t.SubmitSelf(t.call == kRawBatch ? &batch : nullptr);
-		if (batch.size() > 8 || (batch.size() > 0 && rng.Chance(0.2)))
+		if (batch.size() > batchCap || (batch.size() > 0 && rng.Chance(batchCap > 8 ? 0.01 : 0.2)))
 		{
 			loom::Submit(std::span<const loom::TaskDesc>(batch));
 			batch.clear();
@@ -2595,6 +3115,8 @@ struct FuturesOp : Pending
 			FutStep& s = *steps[i];
 			if (!futs[i].IsValid())
 				continue;
+			if (rng.Chance(0.1))
+				loom::Cancel(futs[i].Counter()); // "A future's task always runs: it ignores Cancel"
 			try
 			{
 				int64_t got;
@@ -2687,9 +3209,18 @@ struct GraphAsyncOp : Pending
 	std::vector<std::unique_ptr<GraphNodeArg>> args;
 	std::unique_ptr<loom::ScopedCounter> done, gate;
 	Rng rng{ 0 };
+	// The run's counter is shared with plain tasks, and maybe cancelled before Submit.
+	int extra = 0;
+	bool precancel = false;
+	std::unique_ptr<std::atomic<int>[]> extraRuns;
 	void Start(Rng& r, int size)
 	{
 		rng = Rng(r.Fork());
+		extra = r.Chance(0.3) ? r.Range(1, 5) : 0;
+		precancel = r.Chance(0.05);
+		extraRuns.reset(new std::atomic<int>[(size_t)extra + 1]);
+		for (int i = 0; i <= extra; i++)
+			extraRuns[(size_t)i].store(0);
 		m.op = op;
 		m.throwP = r.Chance(0.3) ? 0.08 : 0;
 		BuildGraph(g, m, r, r.Range(1, 3 + 2 * size), kMain | kDedAny | kLeafLim | kOuterLim, -1, args);
@@ -2698,9 +3229,18 @@ struct GraphAsyncOp : Pending
 				users.push_back(n->place.ded);
 		m.run.store(0);
 		m.tick = Tick();
-		done = std::make_unique<loom::ScopedCounter>(1);
+		done = std::make_unique<loom::ScopedCounter>(1 + extra);
 		gate = std::make_unique<loom::ScopedCounter>(r.Chance(0.5) ? 1 : 0);
+		if (precancel)
+			loom::Cancel(*done);
 		loom::Submit(g, *done, *gate);
+		for (int i = 0; i < extra; i++)
+		{
+			loom::TaskDesc d;
+			d.signals = *done;
+			std::atomic<int>* runs = &extraRuns[(size_t)i];
+			loom::Submit([runs] { runs->fetch_add(1); SpinFor(300); }, d);
+		}
 	}
 	void Join() override
 	{
@@ -2712,7 +3252,16 @@ struct GraphAsyncOp : Pending
 		}
 		std::optional<FuzzError> got = WaitCounter(*done, WaitKind::Help, rng, "graph-async");
 		CHECK(!g.IsRunning(), "graph-async: IsRunning after its counter's wait");
-		CheckGraphRun(m, 0, got, "graph-async");
+		for (int i = 0; i < extra; i++)
+		{
+			const int runs = extraRuns[(size_t)i].load();
+			CHECK(runs <= 1, "graph-async: a plain task sharing the run's counter ran %d times", runs);
+			if (precancel)
+				CHECK(runs == 0, "graph-async: a plain task of a counter cancelled before its Submit ran");
+			else if (!got)
+				CHECK(runs == 1, "graph-async: a plain task sharing the run's counter was skipped with no throw and no cancel");
+		}
+		CheckGraphRun(m, 0, got, "graph-async", precancel);
 	}
 };
 
@@ -2723,7 +3272,7 @@ struct OutsideOp : Pending
 	void Start(Rng& r, int size)
 	{
 		const uint64_t seed = r.Fork();
-		const int kind = (int)r.Below(4);
+		const int kind = (int)r.Below(5);
 		std::vector<Lim*> lims;
 		for (auto& l : g_Env->lims)
 			if (!l->blockers)
@@ -2766,12 +3315,122 @@ struct OutsideOp : Pending
 					std::this_thread::sleep_for(std::chrono::microseconds(r.Below(3000)));
 				}
 			}
+			if (kind == 4)
+			{
+				// Its own dedicated thread or lane, registered, used and
+				// unregistered here while the main thread carries on.
+				const bool lane = r.Chance(0.4);
+				const bool steal = !lane && r.Chance(0.5);
+				const loom::DedicatedId id = lane ? loom::AcquireLane("fz-own-lane")
+					: loom::RegisterDedicatedThread({ .name = "fz-own", .idle = steal ? loom::DedicatedConfig::Idle::StealFromPool : loom::DedicatedConfig::Idle::Sleep });
+				g_Env->dedRegistered.fetch_add(1);
+				std::atomic<std::thread::id> tid{};
+				{
+					loom::ScopedCounter c(1);
+					loom::TaskDesc d;
+					d.affinity = Affinity::Dedicated;
+					d.thread = id;
+					d.signals = c;
+					loom::Submit([&tid] { tid.store(std::this_thread::get_id()); }, d);
+					loom::WaitFor(c);
+				}
+				if (r.Chance(0.4))
+				{
+					// Its queue's order: with the thread held in a first task,
+					// the rest run High first, each High at the front ("High
+					// goes to the front of that thread's queue, and Low queues
+					// as Normal"), the others in the order submitted.
+					std::atomic<bool> started{ false }, go{ false };
+					std::mutex mu;
+					std::vector<int> order;
+					const int m = r.Range(2, 20);
+					std::vector<Priority> pri;
+					loom::ScopedCounter oc(m + 1);
+					loom::TaskDesc d0;
+					d0.affinity = Affinity::Dedicated;
+					d0.thread = id;
+					d0.signals = oc;
+					loom::Submit([&] {
+						started = true;
+						while (!go.load())
+							std::this_thread::yield();
+					}, d0);
+					while (!started.load())
+						std::this_thread::yield();
+					for (int i = 0; i < m; i++)
+					{
+						loom::TaskDesc d = d0;
+						const int pr = (int)r.Below(3);
+						d.priority = pr == 0 ? Priority::High : pr == 1 ? Priority::Low : Priority::Normal;
+						pri.push_back(d.priority);
+						loom::Submit([&, i] {
+							std::lock_guard<std::mutex> lock(mu);
+							order.push_back(i);
+						}, d);
+					}
+					go = true;
+					loom::WaitFor(oc);
+					std::vector<int> want;
+					for (int i = m - 1; i >= 0; i--)
+						if (pri[(size_t)i] == Priority::High)
+							want.push_back(i);
+					for (int i = 0; i < m; i++)
+						if (pri[(size_t)i] != Priority::High)
+							want.push_back(i);
+					std::string got;
+					for (int i : order)
+						got += std::to_string(i) + (pri[(size_t)i] == Priority::High ? "H " : pri[(size_t)i] == Priority::Low ? "L " : " ");
+					CHECK(order == want, "a dedicated thread ran its queue in the order %s", got.c_str());
+				}
+				const int n = r.Range(1, 30);
+				std::atomic<int> runs{ 0 }, more{ 0 }, wrong{ 0 };
+				loom::ScopedCounter c(n), gate(1);
+				for (int i = 0; i < n; i++)
+				{
+					loom::TaskDesc d;
+					d.affinity = Affinity::Dedicated;
+					d.thread = id;
+					d.signals = c;
+					d.priority = r.Chance(0.3) ? Priority::High : Priority::Normal;
+					if (r.Chance(0.3))
+						d.waitsFor = gate;
+					const bool spawn = r.Chance(0.2);
+					loom::Submit([&, spawn, id] {
+						runs++;
+						if (std::this_thread::get_id() != tid.load())
+							wrong++;
+						if (spawn)
+						{
+							loom::TaskDesc m;
+							m.affinity = Affinity::Dedicated;
+							m.thread = id;
+							more++;
+							loom::Submit([&] {
+								runs++;
+								if (std::this_thread::get_id() != tid.load())
+									wrong++;
+							}, m);
+						}
+						SpinFor(300);
+					}, d);
+				}
+				std::this_thread::sleep_for(std::chrono::microseconds(r.Below(500)));
+				loom::Signal(gate);
+				if (r.Chance(0.5))
+					loom::WaitFor(c);
+				if (lane)
+					loom::ReleaseLane(id);
+				else
+					loom::UnregisterDedicatedThread(id);
+				CHECK(runs.load() == n + more.load(), "an outside thread's own dedicated thread: %d of %d tasks ran by its unregister", runs.load(), n + more.load());
+				CHECK(wrong.load() == 0, "an outside thread's own dedicated thread: %d tasks ran on another thread", wrong.load());
+			}
 			if (kind == 2)
 			{
 				for (int i = 0; i < 3; i++)
 				{
 					loom::DebugState s = loom::CaptureDebugState();
-					std::string text = loom::FormatDebugState(s);
+					std::string text = loom::FormatDebugState(s, i == 1 ? &TaskName : nullptr);
 					CHECK(!text.empty(), "an empty debug dump");
 					loom::PoolSnapshot snap = loom::SnapshotPool();
 					CHECK(snap.liveTasks >= 0 && snap.counterCount >= 0, "a snapshot with negative counts");
@@ -2797,7 +3456,20 @@ struct EpochSpec
 	int nLim = 3;
 	int drain = 0;
 	uint64_t seed = 0;
+	// Epoch-wide extras (a bit set): profiler hooks, onThreadStart, Shutdown
+	// from another thread while the main thread pumps, a park left for
+	// Shutdown to end.
+	unsigned flags = 0;
 	std::vector<OpSpec> ops;
+};
+
+enum : unsigned
+{
+	kFlagHooks = 1,
+	kFlagThreadStart = 2,
+	kFlagOffThreadShutdown = 4,
+	kFlagParkAtShutdown = 8,
+	kFlagSecondShutdown = 16,
 };
 
 struct ProgramSpec
@@ -2811,8 +3483,8 @@ std::string Print(const ProgramSpec& p)
 	for (const EpochSpec& e : p.epochs)
 	{
 		char buf[256];
-		std::snprintf(buf, sizeof buf, "E%d,%u,%u,%u,%d,%d,%d,%llu:", e.workers, e.maxTasks, e.maxCounters, e.maxLimiters, e.nDed, e.nLim,
-			e.drain, (unsigned long long)e.seed);
+		std::snprintf(buf, sizeof buf, "E%d,%u,%u,%u,%d,%d,%d,%llu,%u:", e.workers, e.maxTasks, e.maxCounters, e.maxLimiters, e.nDed, e.nLim,
+			e.drain, (unsigned long long)e.seed, e.flags);
 		s += buf;
 		for (const OpSpec& o : e.ops)
 		{
@@ -2837,9 +3509,16 @@ bool Parse(const std::string& text, ProgramSpec& p)
 		EpochSpec e;
 		unsigned long long seed = 0;
 		int consumed = 0;
-		if (std::sscanf(ep.c_str(), "E%d,%u,%u,%u,%d,%d,%d,%llu:%n", &e.workers, &e.maxTasks, &e.maxCounters, &e.maxLimiters, &e.nDed,
-				&e.nLim, &e.drain, &seed, &consumed) < 8)
-			return false;
+		// The flags field is optional: programs printed before it existed still parse.
+		if (std::sscanf(ep.c_str(), "E%d,%u,%u,%u,%d,%d,%d,%llu,%u:%n", &e.workers, &e.maxTasks, &e.maxCounters, &e.maxLimiters, &e.nDed,
+				&e.nLim, &e.drain, &seed, &e.flags, &consumed) < 9 || consumed == 0)
+		{
+			e.flags = 0;
+			consumed = 0;
+			if (std::sscanf(ep.c_str(), "E%d,%u,%u,%u,%d,%d,%d,%llu:%n", &e.workers, &e.maxTasks, &e.maxCounters, &e.maxLimiters, &e.nDed,
+					&e.nLim, &e.drain, &seed, &consumed) < 8 || consumed == 0)
+				return false;
+		}
 		e.seed = seed;
 		size_t q = (size_t)consumed;
 		while (q < ep.size())
@@ -2868,21 +3547,35 @@ ProgramSpec Generate(uint64_t seed, int size)
 	for (int i = 0; i < epochs; i++)
 	{
 		EpochSpec e;
-		const int w = (int)r.Below(10);
-		e.workers = w < 2 ? 0 : w < 4 ? 1 : w < 6 ? 2 : w < 8 ? r.Range(3, 4) : r.Range(5, 8);
+		const int w = (int)r.Below(12);
+		e.workers = w < 2 ? 0 : w < 4 ? 1 : w < 6 ? 2 : w < 8 ? r.Range(3, 4) : w < 10 ? r.Range(5, 8) : w < 11 ? r.Range(9, 24) : (r.Chance(0.5) ? -1 : 31);
 		const uint32_t tasks[] = { 1, 100, 4096, 5000 };
 		e.maxTasks = tasks[r.Below(4)];
 		// Each pending operation holds up to ~60 counters, and each thread's
 		// pile of nested waits a few dozen more: small tables for small programs.
 		const uint32_t ctrs[] = { 256, 1024, 2048, 4096 };
 		e.maxCounters = ctrs[size <= 20 ? r.Below(4) : 1 + r.Below(3)];
+		if (e.workers < 0 || e.workers > 8)
+			e.maxCounters = 8192; // a few dozen per thread's pile of nested waits
 		e.nDed = r.Range(0, 3);
 		e.nLim = r.Range(2, 5);
 		e.maxLimiters = (uint32_t)(e.nLim + 1 + (int)r.Below(4));
 		e.drain = r.Chance(0.2);
 		e.seed = r.Fork();
+		if (r.Chance(0.4))
+			e.flags |= kFlagHooks;
+		if (r.Chance(0.3))
+			e.flags |= kFlagThreadStart;
+		if (r.Chance(0.25))
+			e.flags |= kFlagOffThreadShutdown | (r.Chance(0.4) ? (unsigned)kFlagSecondShutdown : 0u);
+		if (r.Chance(0.15))
+			e.flags |= kFlagParkAtShutdown;
 		const int nops = r.Range(2, 3 + std::min(150, size));
-		static const int weights[kOpCount] = { 16, 14, 8, 6, 4, 3, 3, 3, 4, 3, 2, 1, 1, 3 };
+		int weights[kOpCount] = { 16, 14, 8, 6, 4, 3, 3, 3, 4, 3, 2, 1, 1, 3, 2 };
+		// FUZZ_WEIGHT_<op>=N (the op's index): hunt around one kind of operation.
+		for (int k = 0; k < kOpCount; k++)
+			if (const char* w = std::getenv(("FUZZ_WEIGHT_" + std::to_string(k)).c_str()))
+				weights[k] = std::atoi(w);
 		int total = 0;
 		for (int k : weights)
 			total += k;
@@ -2925,13 +3618,14 @@ void ProbeDedicated(Ded& d, int slot)
 	P* p = new P{ &d, slot };
 	loom::Submit([p] {
 		p->d->tid = std::this_thread::get_id();
+		p->d->index = loom::CurrentThreadIndex();
 		t_DedSlot = p->slot;
 		delete p;
 	}, desc);
 	loom::WaitFor(c);
 }
 
-void AddDedicated(Env& env, Rng& r)
+void AddDedicated(Env& env, Rng& r, bool probe = true)
 {
 	auto d = std::make_unique<Ded>();
 	const int k = (int)r.Below(3);
@@ -2947,9 +3641,11 @@ void AddDedicated(Env& env, Rng& r)
 			.idle = d->steal ? loom::DedicatedConfig::Idle::StealFromPool : loom::DedicatedConfig::Idle::Sleep });
 	}
 	CHECK(env.dedIdsSeen.insert((uint32_t)d->id).second, "a dedicated id was handed out twice in one pool");
+	env.dedRegistered++;
 	// In the table before its probe: once the thread knows its slot it may run pool work that looks it up.
 	env.ded.push_back(std::move(d));
-	ProbeDedicated(*env.ded.back(), (int)env.ded.size() - 1);
+	if (probe)
+		ProbeDedicated(*env.ded.back(), (int)env.ded.size() - 1);
 }
 
 // Unregisters slot `i` with a burst of work queued for it: everything must have run when it returns.
@@ -3006,6 +3702,8 @@ void RemoveDedicatedHere(Env& env, int i, Rng& r)
 	d.alive = false;
 }
 
+std::string ParkedText();
+
 void RemoveDedicated(Env& env, int i, Rng& r)
 {
 	// From the main thread, or from an outside thread while the main thread
@@ -3013,11 +3711,38 @@ void RemoveDedicated(Env& env, int i, Rng& r)
 	if (r.Chance(0.5))
 		return RemoveDedicatedHere(env, i, r);
 	const uint64_t seed = r.Fork();
+	const bool parkMeanwhile = r.Chance(0.3);
+	const uint32_t timeout = (uint32_t)r.Range(1, 100);
 	Outside t([&env, i, seed] {
 		Rng tr(seed);
 		RemoveDedicatedHere(env, i, tr);
 	});
+	if (parkMeanwhile)
+	{
+		// A park while the thread is being unregistered from elsewhere: the
+		// unregister waits out the park, or the thread leaves it to exit.
+		if (loom::ParkAll(timeout))
+		{
+			if (const int running = g_PoolRunning.load(); running != 0)
+				CHECK(running == 0, "%d task bodies running on pool threads while parked (an unregister under way)\n%s", running, ParkedText().c_str());
+			std::this_thread::sleep_for(std::chrono::microseconds(200));
+			loom::UnparkAll();
+		}
+	}
 	t.Join();
+}
+
+// What a park check that failed saw: the parked threads and the debug state.
+std::string ParkedText()
+{
+	std::string t = "running instrumented bodies on thread indices:";
+	for (int i = 0; i < 256; i++)
+		if (g_PoolRunningOn[i].load())
+			t += " " + std::to_string(i) + (i == loom::CurrentThreadIndex() ? "(self)" : "");
+	t += "\nparked:";
+	for (const loom::ParkedThread& p : loom::ParkedThreads())
+		t += " [" + std::to_string(p.index) + "] " + p.name;
+	return t + "\n" + loom::DebugDump();
 }
 
 void DoPark(Rng& r)
@@ -3062,22 +3787,80 @@ void DoPark(Rng& r)
 		parts.push_back(std::move(p));
 	}
 	const uint32_t timeout = (uint32_t)r.Range(5, 300);
-	const bool ok = loom::ParkAll(timeout);
-	if (ok)
+	// From the main thread, or from an outside thread while the main thread helps
+	// ("the caller keeps running"); while parked, maybe unregister a dedicated
+	// thread nothing uses ("leaves the park to exit"), or register one (the main
+	// thread only: it owns the table), probed once unparked.
+	const bool fromOutside = r.Chance(0.3);
+	int unreg = -1;
+	if (r.Chance(0.25))
 	{
-		for (int k = 0; k < 3; k++)
-		{
-			CHECK(g_PoolRunning.load() == 0, "%d task bodies running on pool threads while parked", g_PoolRunning.load());
-			std::this_thread::sleep_for(std::chrono::microseconds(300));
-		}
-		std::vector<loom::ParkedThread> parked = loom::ParkedThreads();
-		int alive = 0;
-		for (auto& d : g_Env->ded)
-			alive += d->alive;
-		CHECK((int)parked.size() >= g_Env->workers + alive, "ParkedThreads lists %zu, want at least %d workers + %d dedicated", parked.size(),
-			g_Env->workers, alive);
-		loom::UnparkAll();
+		std::vector<int> free;
+		for (size_t i = 0; i < g_Env->ded.size(); i++)
+			if (g_Env->ded[i]->alive && g_Env->ded[i]->users == 0)
+				free.push_back((int)i);
+		if (!free.empty())
+			unreg = free[r.Below((uint32_t)free.size())];
 	}
+	const bool reg = !fromOutside && r.Chance(0.15) && g_Env->ded.size() < 32;
+	const size_t regSlot = g_Env->ded.size();
+	const uint64_t regSeed = r.Fork();
+	bool ok = false;
+	std::unique_ptr<Outside> unregThread;
+	auto park = [&] {
+		ok = loom::ParkAll(timeout);
+		if (ok)
+		{
+			for (int k = 0; k < 3; k++)
+			{
+				if (const int running = g_PoolRunning.load(); running != 0)
+					CHECK(running == 0, "%d task bodies running on pool threads while parked\n%s", running, ParkedText().c_str());
+				std::this_thread::sleep_for(std::chrono::microseconds(300));
+			}
+			std::vector<loom::ParkedThread> parked = loom::ParkedThreads();
+			int alive = 0;
+			for (auto& d : g_Env->ded)
+				alive += d->alive;
+			CHECK((int)parked.size() >= g_Env->workers + alive, "ParkedThreads lists %zu, want at least %d workers + %d dedicated", parked.size(),
+				g_Env->workers, alive);
+			if (unreg >= 0)
+			{
+				// From another thread, while parked: with nothing left for it
+				// the thread leaves the park to exit and the unregister returns;
+				// a task still addressed to it (a skipped continuation of a
+				// dropped future, say) waits for the UnparkAll below.
+				const loom::DedicatedId id = g_Env->ded[(size_t)unreg]->id;
+				const bool lane = g_Env->ded[(size_t)unreg]->lane;
+				unregThread = std::make_unique<Outside>([id, lane] {
+					if (lane)
+						loom::ReleaseLane(id);
+					else
+						loom::UnregisterDedicatedThread(id);
+				});
+				std::this_thread::sleep_for(std::chrono::microseconds(300));
+			}
+			if (reg)
+			{
+				Rng rr(regSeed);
+				AddDedicated(*g_Env, rr, false);
+			}
+			loom::UnparkAll();
+		}
+	};
+	if (fromOutside)
+	{
+		Outside t(park);
+		t.Join();
+	}
+	else
+		park();
+	if (unregThread)
+	{
+		unregThread->Join();
+		g_Env->ded[(size_t)unreg]->alive = false;
+	}
+	if (reg && g_Env->ded.size() > regSlot)
+		ProbeDedicated(*g_Env->ded[regSlot], (int)regSlot);
 	for (auto& p : parts)
 	{
 		loom::UnregisterParkParticipant(p->id);
@@ -3094,7 +3877,9 @@ void DoPark(Rng& r)
 void DoBigFan(Rng& r, int op)
 {
 	const int n = 4000 + (int)r.Below(4000);
-	loom::ScopedCounter gate(1), done(n);
+	const bool gated = r.Chance(0.7);
+	const bool mixMain = r.Chance(0.3);
+	loom::ScopedCounter gate(gated ? 1 : 0), done(n);
 	std::atomic<int> ran{ 0 }, early{ 0 };
 	std::atomic<bool> open{ false };
 	std::vector<loom::TaskDesc> batch;
@@ -3113,12 +3898,18 @@ void DoBigFan(Rng& r, int op)
 		d.signals = done;
 		d.waitsFor = gate;
 		d.priority = (Priority)(i % 3);
+		if (mixMain && i % 5 == 0)
+			d.affinity = Affinity::MainThread;
 		batch.push_back(d);
 	}
+	if (!gated)
+		open.store(true);
 	loom::Submit(std::span<const loom::TaskDesc>(batch));
-	CHECK(loom::LiveTaskCount() >= n, "LiveTaskCount %d with %d tasks waiting", loom::LiveTaskCount(), n);
+	if (gated)
+		CHECK(loom::LiveTaskCount() >= n, "LiveTaskCount %d with %d tasks waiting", loom::LiveTaskCount(), n);
 	open.store(true);
-	loom::Signal(gate);
+	if (gated)
+		loom::Signal(gate);
 	loom::WaitFor(done);
 	CHECK(ran.load() == n && early.load() == 0, "big fan: %d of %d ran, %d before the gate (op %d)", ran.load(), n, early.load(), op);
 }
@@ -3132,12 +3923,24 @@ void RunEpoch(const EpochSpec& spec, int epochIndex)
 	cfg.maxCounters = spec.maxCounters;
 	cfg.maxLimiters = spec.maxLimiters;
 	cfg.shutdownTimeoutMs = 30000;
+	g_ThreadStarts.store(0);
+	if (spec.flags & kFlagThreadStart)
+		cfg.onThreadStart = &OnThreadStart;
+	t_LastState = -1; // the main thread's state sequence starts again with each pool's hooks
 	std::optional<loom::Pool> pool;
 	pool.emplace(cfg);
 	CHECK(loom::HasActivePool(), "no active pool after the Pool ctor");
-	CHECK(loom::WorkerCount() == spec.workers, "WorkerCount %d, want %d", loom::WorkerCount(), spec.workers);
+	if (spec.workers >= 0)
+		CHECK(loom::WorkerCount() == spec.workers, "WorkerCount %d, want %d", loom::WorkerCount(), spec.workers);
+	else
+		CHECK(loom::WorkerCount() >= 1, "WorkerCount %d with the default workerCount", loom::WorkerCount());
+	if (spec.flags & kFlagHooks)
+	{
+		loom::SetProfilerZoneHook(&ZoneHook<0>);
+		loom::SetProfilerStateHook(&StateHook<0>);
+	}
 	Env env;
-	env.workers = spec.workers;
+	env.workers = loom::WorkerCount();
 	env.ded.reserve(64); // tasks read it while the main thread registers more: it never moves
 	g_Env = &env;
 	for (int i = 0; i < spec.nLim; i++)
@@ -3150,17 +3953,18 @@ void RunEpoch(const EpochSpec& spec, int epochIndex)
 		l->maxEver = l->current = limit;
 		env.lims.push_back(std::move(l));
 	}
-	if (spec.workers >= 2)
+	if (env.workers >= 2)
 	{
 		auto l = std::make_unique<Lim>();
 		l->blockers = true;
-		const uint32_t limit = (uint32_t)spec.workers - 1;
+		const uint32_t limit = (uint32_t)env.workers - 1;
 		l->h = loom::CreateLimiter(limit);
 		l->log.push_back({ Tick(), limit });
 		l->maxEver = l->current = limit;
 		env.blockers = l.get();
 		env.lims.push_back(std::move(l));
 	}
+	env.spareLimiters.store((int)spec.maxLimiters - (int)env.lims.size());
 	for (int i = 0; i < spec.nDed; i++)
 		AddDedicated(env, er);
 
@@ -3295,6 +4099,15 @@ void RunEpoch(const EpochSpec& spec, int epochIndex)
 			break;
 		}
 		case kOpBigFan: DoBigFan(r, opIndex); break;
+		case kOpHooks:
+		{
+			// Swap the hooks while work runs: the zone hook among two and none
+			// (a zone ends on the hook it began on), the state hook between two.
+			const int z = (int)r.Below(3);
+			loom::SetProfilerZoneHook(z == 0 ? &ZoneHook<0> : z == 1 ? &ZoneHook<1> : nullptr);
+			loom::SetProfilerStateHook(r.Chance(0.5) ? &StateHook<0> : &StateHook<1>);
+			break;
+		}
 		case kOpOnDedicated:
 		{
 			// Work run inside a task on a dedicated thread (or a lane).
@@ -3392,11 +4205,48 @@ void RunEpoch(const EpochSpec& spec, int epochIndex)
 		{
 			RemoveDedicated(env, (int)i, er);
 		}
-	if (er.Chance(0.5))
+	if (spec.flags & kFlagParkAtShutdown)
+	{
+		// A park still in effect when Shutdown starts: Shutdown ends it ("Shutdown ends a park still in effect").
+		const bool parked = loom::ParkAll((uint32_t)er.Range(5, 200));
+		if (parked)
+			CHECK(g_PoolRunning.load() == 0, "%d task bodies running on pool threads while parked (at Shutdown)", g_PoolRunning.load());
+	}
+	if (spec.flags & kFlagOffThreadShutdown)
+	{
+		// Shutdown from another thread: the main thread only pumps from then on
+		// (and maybe calls Shutdown too, which returns once that one has).
+		std::atomic<bool> done{ false };
+		std::thread t([&] {
+			t_Role = Role::Outside;
+			pool->Shutdown();
+			done.store(true);
+		});
+		bool second = (spec.flags & kFlagSecondShutdown) != 0;
+		int spins = 0;
+		while (!done.load())
+		{
+			loom::PumpMainThreadTasks();
+			if (second && ++spins > 2)
+			{
+				pool->Shutdown();
+				second = false;
+				CHECK(done.load() || !loom::HasActivePool(), "a second Shutdown returned with the pool still active");
+			}
+			std::this_thread::sleep_for(std::chrono::microseconds(50));
+		}
+		t.join();
+	}
+	else if (er.Chance(0.5))
 		pool->Shutdown();
 	pool.reset();
 	CHECK(!loom::HasActivePool(), "a pool is active after Shutdown");
 	CHECK(loom::LiveTaskCount() == 0, "LiveTaskCount %d with no pool", loom::LiveTaskCount());
+	if (spec.flags & kFlagThreadStart)
+		CHECK(g_ThreadStarts.load() == env.workers + env.dedRegistered.load(), "onThreadStart ran %d times, for %d workers and %d dedicated threads",
+			g_ThreadStarts.load(), env.workers, env.dedRegistered.load());
+	CHECK(g_ZoneOpen[0].load() == 0 && g_ZoneOpen[1].load() == 0 && t_Zones.empty(), "profiler zones still open with the pool gone: %lld, %lld",
+		(long long)g_ZoneOpen[0].load(), (long long)g_ZoneOpen[1].load());
 	for (auto& p : pending)
 		p->AfterDrain();
 	pending.clear();
@@ -3516,11 +4366,24 @@ int main(int argc, char** argv)
 	});
 	RunProgram(spec);
 	{
+		int64_t sum = 0;
+		g_ProgramPT.ForEach([&](int64_t& x) { sum += x; });
+		CHECK(sum == g_ProgramPTWant.load(), "a PerThread kept across pools sums to %lld, want %lld over %zu cells", (long long)sum,
+			(long long)g_ProgramPTWant.load(), g_ProgramPT.Size());
+	}
+	{
 		std::lock_guard<std::mutex> lock(wdMutex);
 		finished = true;
 	}
 	wdCv.notify_all();
 	watchdog.join();
+	if (g_Verbose)
+	{
+		std::fprintf(stderr, "coverage: zone calls %lld, state calls %lld; work kinds", (long long)g_ZoneCalls.load(), (long long)g_StateCalls.load());
+		for (auto& k : g_KindRuns)
+			std::fprintf(stderr, " %lld", (long long)k.load());
+		std::fprintf(stderr, "\n");
+	}
 	if (g_Failures.load() != 0)
 	{
 		std::fprintf(stderr, "FUZZ FAILED: %d checks; program: %s\n", g_Failures.load(), g_ProgramText.c_str());
