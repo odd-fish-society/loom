@@ -1750,6 +1750,9 @@ private:
 	Pipeline& Add(F&& fn, bool serial, const TaskDesc& opts)
 	{
 		using G = std::decay_t<F>;
+		// Room in both lists first: a bad_alloc leaves no half-added stage.
+		m_Stages.reserve(m_Stages.size() + 1);
+		m_Descs.reserve(m_Descs.size() + 1);
 		m_Stages.push_back(std::make_unique<Stage<G, IsSource>>(std::forward<F>(fn)));
 		detail::PipelineStage desc;
 		desc.serial = serial;

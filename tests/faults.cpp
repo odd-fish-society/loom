@@ -376,6 +376,39 @@ TEST_CASE("faults: a task graph run")
 	});
 }
 
+TEST_CASE("faults: a Pipeline stage that could not be added can be added again")
+{
+	Sweep([](int n) {
+		loom::Pool pool(Config());
+		loom::Pipeline<int> p(4);
+		std::atomic<int> sum{ 0 };
+		int next = 0;
+		auto source = [&](int& item) { if (next >= 10) return false; item = next++; return true; };
+		auto add = [&](int& item) { sum += item; };
+		Arm(n);
+		bool threw = false;
+		// Until both are in: one that threw is added again, which a stage
+		// left half-added made a second Source (and the program ended).
+		for (int added = 0; added < 2;)
+		{
+			try
+			{
+				if (added == 0)
+					p.Source(source);
+				else
+					p.Serial(add);
+				added++;
+			}
+			catch (const std::bad_alloc&) { threw = true; }
+		}
+		const bool failed = Disarm() || threw;
+		p.Run();
+		if (sum.load() != 45)
+			_exit(kBroken);
+		Finish(failed);
+	});
+}
+
 TEST_CASE("faults: SetLimit, a dedicated thread, ParkAll and the debug dump")
 {
 	Sweep([](int n) {
