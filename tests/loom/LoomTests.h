@@ -4796,6 +4796,33 @@ TEST_CASE("loom: coroutines — dropping a long chain of awaiting coroutines doe
 	CHECK(f.Get() == kChain);
 	f.Reset(); // destroys every frame, without a stack as deep as the chain
 }
+namespace {
+	// A vector of unique_ptr claims a copy constructor it cannot instantiate.
+	using Owners = std::vector<std::unique_ptr<int>>;
+	loom::Future<int> SumOwners()
+	{
+		Owners v = co_await loom::Async([] { Owners o; o.push_back(std::make_unique<int>(4)); o.push_back(std::make_unique<int>(5)); return o; });
+		co_return *v[0] + *v[1];
+	}
+	// A moving co_await of a copyable value while a continuation reads it.
+	loom::Future<size_t> TakeWhileRead(std::atomic<int>& readersDone)
+	{
+		loom::Future<std::string> f = loom::Async([] { return std::string(1000, 'x'); });
+		loom::Future<void> reader = f.Then([&](std::string& s) { std::this_thread::sleep_for(std::chrono::milliseconds(20)); if (s.size() == 1000) readersDone++; });
+		std::string s = co_await std::move(f);
+		co_await std::move(reader);
+		co_return s.size();
+	}
+}
+
+TEST_CASE("loom: coroutines — co_await moves out a type whose copy cannot be made, and waits for its readers")
+{
+	loom::Pool pool(loom::PoolConfig{ .workerCount = 2 });
+	CHECK(SumOwners().Get() == 9); // did not compile before
+	std::atomic<int> readersDone{ 0 };
+	CHECK(TakeWhileRead(readersDone).Get() == 1000);
+	CHECK(readersDone.load() == 1);
+}
 #endif // LOOM_COROUTINES
 
 namespace {
@@ -5844,6 +5871,61 @@ TEST_CASE("loom: PumpMainThreadTasks — inside a region, a task that resubmits 
 		loom::PumpMainThreadTasks();
 	});
 	loom::WaitFor(outside);
+}
+
+namespace {
+	void AddRangeLength(size_t b, size_t e);
+	std::atomic<size_t> s_RangeTotal{ 0 };
+	void AddRangeLength(size_t b, size_t e) { s_RangeTotal += e - b; }
+
+	// A callable whose unary & gives something else: loom must take its real address.
+	struct Decoy
+	{
+		std::atomic<int>* ran = nullptr;
+		void operator()() const { (*ran)++; }
+		void operator()(size_t, size_t) const { (*ran)++; }
+		bool operator()(int a, int b) const { return a < b; }
+		const Decoy* operator&() const { static Decoy wrong; return &wrong; }
+	};
+}
+
+TEST_CASE("loom: header templates — a plain function, a bool result, an unmovable result, an overloaded unary &")
+{
+	loom::Pool pool(loom::PoolConfig{ .workerCount = 3 });
+	// ParallelFor(b, e, Function): did not compile.
+	s_RangeTotal = 0;
+	loom::ParallelFor(0, 1000, AddRangeLength);
+	loom::ParallelFor(0, 1000, 10, AddRangeLength);
+	CHECK(s_RangeTotal.load() == 2000);
+	// ParallelReduce of bool: did not compile (a vector<bool> of partials).
+	const bool anyOdd = loom::ParallelReduce(size_t(0), size_t(100000), size_t(100), false,
+		[](size_t b, size_t e) { return b <= 77777 && 77777 < e; }, [](bool a, bool b) { return a || b; });
+	CHECK(anyOdd);
+	// An Async whose result cannot be moved: did not compile.
+	loom::Future<std::atomic<int>> unmovable = loom::Async([] { return std::atomic<int>(5); });
+	CHECK(unmovable.Get().load() == 5);
+	// The callable's own address, not what its operator& returns.
+	std::atomic<int> ran{ 0 };
+	Decoy decoy{ &ran };
+	loom::ScopedCounter done(1);
+	loom::Submit(decoy, loom::TaskDesc{ .signals = done });
+	loom::WaitFor(done);
+	CHECK(ran.load() == 1);
+	ran = 0;
+	const Decoy constDecoy{ &ran };
+	loom::ParallelFor(0, 4, 1, constDecoy);
+	CHECK(ran.load() == 4);
+	std::vector<int> v(5000);
+	for (size_t i = 0; i < v.size(); i++)
+		v[i] = (int)((i * 7919) % 5000);
+	loom::ParallelSort(v.begin(), v.end(), Decoy{ &ran });
+	CHECK(std::is_sorted(v.begin(), v.end()));
+	// A PerThread of a type that claims a copy it cannot make: did not compile.
+	loom::PerThread<std::vector<std::unique_ptr<int>>> owners;
+	loom::ParallelFor(0, 64, 1, [&](size_t i, size_t) { owners.Local().push_back(std::make_unique<int>((int)i)); });
+	size_t count = 0;
+	owners.ForEach([&](std::vector<std::unique_ptr<int>>& o) { count += o.size(); });
+	CHECK(count == 64);
 }
 
 TEST_CASE("loom: Pipeline — a main-thread serial stage takes one item per task, not the whole stream")

@@ -39,6 +39,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <tuple>
 #include <vector>
 #include <type_traits>
 #include <utility>
@@ -240,14 +241,14 @@ void Submit(F&& fn, const TaskDesc& opts = {})
 		// Materialise the decayed callable, then copy its bytes into the slot
 		// (no constructor or destructor ever runs there).
 		G copy(std::forward<F>(fn));
-		detail::SubmitInlineRaw(&copy, sizeof(G), &detail::InlineTrampoline<G>, opts);
+		detail::SubmitInlineRaw(std::addressof(copy), sizeof(G), &detail::InlineTrampoline<G>, opts);
 	}
 	else if constexpr (sizeof(G) <= detail::kOwnedInlineSize && alignof(G) <= 16 && std::is_nothrow_move_constructible_v<G>)
 	{
 		// Built here, where a throwing copy cannot leave a half-made task, then
 		// moved into the slot (nothrow) and destroyed with it.
 		G copy(std::forward<F>(fn));
-		detail::SubmitOwnedRaw(&copy, &detail::OwnedRelocate<G>, &detail::InlineTrampoline<G>, &detail::OwnedDestroyInPlace<G>, opts);
+		detail::SubmitOwnedRaw(std::addressof(copy), &detail::OwnedRelocate<G>, &detail::InlineTrampoline<G>, &detail::OwnedDestroyInPlace<G>, opts);
 	}
 	else
 	{
@@ -505,8 +506,20 @@ namespace detail {
 #endif
 			if constexpr (std::is_void_v<U>)
 				fn(in...);
-			else
+			else if constexpr (std::is_move_constructible_v<U>)
 				out.value.emplace(fn(in...));
+			else
+			{
+				// A U that cannot be moved (an atomic, a mutex holder) is made
+				// in place from fn's result, through a conversion.
+				struct Make
+				{
+					G& fn;
+					std::tuple<In&...> in;
+					operator U() { return std::apply(fn, in); }
+				};
+				out.value.emplace(Make{ fn, std::tuple<In&...>(in...) });
+			}
 #if defined(__cpp_exceptions)
 		}
 		catch (...)
@@ -645,10 +658,9 @@ public:
 #if defined(LOOM_COROUTINES)
 	// co_await future, in a coroutine: the value (a reference into the
 	// future, or moved out of a temporary one), or the error rethrown. A
-	// move out of a future whose continuations are still to read it copies
-	// the value instead, or, for a type that cannot be copied, suspends until
-	// the last of them has read it (one gated on a counter keeps it suspended
-	// until that counter is zero). See Coroutines below.
+	// move out of a future whose continuations are still to read it suspends
+	// until the last of them has read it (one gated on a counter keeps it
+	// suspended until that counter is zero). See Coroutines below.
 	detail::FutureAwaiter<T, false> operator co_await() &;
 	detail::FutureAwaiter<T, true> operator co_await() &&;
 	// A coroutine may return a Future: see Coroutines below.
@@ -857,9 +869,9 @@ namespace detail {
 	// drops the coroutine's reference.
 	void FinishCoroutine(FutureStateBase* state, void* coroutine) noexcept;
 
-	// A co_await moving a value that cannot be copied out of a future whose
-	// continuations may still read it: it resumes once the future is ready
-	// and no continuation is left to read it.
+	// A co_await moving a value out of a future whose continuations may still
+	// read it: it resumes once the future is ready and no continuation is
+	// left to read it.
 	struct MoveWaiter
 	{
 		FutureStateBase* state = nullptr;
@@ -888,9 +900,10 @@ namespace detail {
 
 		// Continuations of this future may still be reading the value (each
 		// gets it as a T&), and moving it out from under them is a race. A
-		// moving co_await copies it while they read, or, for a type that
-		// cannot be copied, suspends until they have finished.
-		static constexpr bool kWaitsForReaders = Move && !std::is_void_v<T> && !std::is_copy_constructible_v<T>;
+		// moving co_await suspends until they have finished. (It never
+		// copies instead: a type can claim a copy it cannot make, as a vector
+		// of unique_ptr does, and naming the copy would not compile.)
+		static constexpr bool kWaitsForReaders = Move && !std::is_void_v<T>;
 		mutable MoveWaiter waiter = {};
 
 		static FutureAwaiter Of(Future<T>& future, bool always, const TaskDesc& opts) { return { future.m_State, always, opts }; }
@@ -920,12 +933,6 @@ namespace detail {
 				return;
 			else if constexpr (kWaitsForReaders)
 				return T(std::move(*state->value)); // no continuation is left reading it
-			else if constexpr (Move)
-			{
-				if (state->readers.load(std::memory_order_acquire) != 0)
-					return T(static_cast<const T&>(*state->value));
-				return T(std::move(*state->value));
-			}
 			else
 				return static_cast<T&>(*state->value);
 		}
@@ -1167,7 +1174,14 @@ template <typename F> requires std::is_invocable_v<std::decay_t<F>&, size_t, siz
 void ParallelFor(size_t begin, size_t end, size_t chunkSize, F&& fn)
 {
 	using R = std::remove_reference_t<F>;
-	if constexpr (std::is_invocable_v<R&, size_t, size_t>)
+	if constexpr (std::is_function_v<R>)
+	{
+		// A plain function (a pointer to one does not convert to void*).
+		R* call = fn;
+		ParallelFor(begin, end, chunkSize,
+			[](size_t b, size_t e, void* user) { (*static_cast<R**>(user))(b, e); }, &call);
+	}
+	else if constexpr (std::is_invocable_v<R&, size_t, size_t>)
 	{
 		// Every chunk calls the caller's own callable (alive until the wait returns).
 		ParallelFor(begin, end, chunkSize,
@@ -1180,7 +1194,7 @@ void ParallelFor(size_t begin, size_t end, size_t chunkSize, F&& fn)
 		using G = std::decay_t<F>;
 		G copy(std::forward<F>(fn));
 		ParallelFor(begin, end, chunkSize,
-			[](size_t b, size_t e, void* user) { (*static_cast<G*>(user))(b, e); }, &copy);
+			[](size_t b, size_t e, void* user) { (*static_cast<G*>(user))(b, e); }, std::addressof(copy));
 	}
 }
 
@@ -1210,14 +1224,16 @@ T ParallelReduce(size_t begin, size_t end, size_t chunkSize, T identity, Map&& m
 	const size_t chunks = (n - 1) / chunkSize + 1;
 	// One slot per fixed chunk, indexed by the chunk's position: each chunk
 	// writes only its own slot, so no locking, and the combine order below is
-	// the index order whichever thread ran what.
-	std::vector<T> partials(chunks, identity);
+	// the index order whichever thread ran what. (Wrapped, so a T of bool
+	// is not a vector<bool>, whose elements share words.)
+	struct Partial { T value; };
+	std::vector<Partial> partials(chunks, Partial{ identity });
 	ParallelFor(begin, end, chunkSize, [&](size_t b, size_t e) {
-		partials[(b - begin) / chunkSize] = map(b, e);
+		partials[(b - begin) / chunkSize].value = map(b, e);
 	});
 	T result = std::move(identity);
-	for (T& partial : partials)
-		result = combine(std::move(result), std::move(partial));
+	for (Partial& partial : partials)
+		result = combine(std::move(result), std::move(partial.value));
 	return result;
 }
 
@@ -1427,7 +1443,7 @@ void SortPieces(It first, const size_t* bounds, size_t pieces, Comp& comp, int d
 	if (n == 0)
 		return;
 	SortJob<Comp> job;
-	job.comp = &comp;
+	job.comp = std::addressof(comp);
 	job.leaf = leaf;
 	job.inlined = DeepInWaits();
 	ScopedCounter done((int)n);
@@ -1695,7 +1711,7 @@ public:
 			detail::Misuse("Pipeline::Run with no stages (a pipeline needs a source)");
 		std::vector<void*> items(m_Items.size());
 		for (size_t i = 0; i < m_Items.size(); i++)
-			items[i] = &m_Items[i];
+			items[i] = std::addressof(m_Items[i]);
 		detail::RunPipeline(m_Descs.data(), m_Descs.size(), items.data(), items.size());
 	}
 
@@ -1899,7 +1915,8 @@ class PerThread
 public:
 	PerThread() = default;
 	// Every thread's T starts as a copy of `exemplar` (a sized buffer, a zeroed tally).
-	explicit PerThread(const T& exemplar) requires std::is_copy_constructible_v<T> : m_Exemplar(exemplar) {}
+	explicit PerThread(const T& exemplar) requires std::is_copy_constructible_v<T>
+		: m_Exemplar(exemplar), m_CopyExemplar([](void* to, const T& from) { ::new (to) T(from); }) {}
 	~PerThread() { Destroy(); }
 	PerThread(const PerThread&) = delete;
 	PerThread& operator=(const PerThread&) = delete;
@@ -1916,13 +1933,11 @@ public:
 		Cell& cell = chunk->cells[(size_t)index % kChunkSize];
 		if (!cell.constructed) // only this thread touches its cell
 		{
-			if constexpr (std::is_copy_constructible_v<T>)
-			{
-				if (m_Exemplar)
-					::new (static_cast<void*>(cell.storage)) T(*m_Exemplar);
-				else
-					::new (static_cast<void*>(cell.storage)) T();
-			}
+			// The copy is named only by the exemplar's constructor: a type that
+			// claims a copy it cannot make (a vector of unique_ptr) still works
+			// without one.
+			if (m_CopyExemplar)
+				m_CopyExemplar(static_cast<void*>(cell.storage), *m_Exemplar);
 			else
 				::new (static_cast<void*>(cell.storage)) T();
 			cell.constructed = true;
@@ -1994,6 +2009,7 @@ private:
 
 	std::atomic<Chunk*>  m_Chunks[kChunks] = {};
 	std::optional<T>     m_Exemplar;
+	void (*m_CopyExemplar)(void*, const T&) = nullptr;
 };
 
 // ---- Thread-pool introspection (the editor's thread-pool visualizer) --------
