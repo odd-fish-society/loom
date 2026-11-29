@@ -210,9 +210,18 @@ change.
 
 The free-function API resolves one **active pool** per process: constructing a
 `Pool` installs it, and `Shutdown()` (or the destructor) uninstalls it. loom's
-only process-wide state is that pointer and the counter that hands out thread
-indices (so a thread keeps its index across pools). A host that audits its
-globals lists those two.
+process-wide state is that pointer, the allocator that hands out thread
+indices (so a thread keeps its index across pools; a pthread key gives a
+thread's index back as it exits), a count of the threads inside
+`PumpMainThreadTasks`, and the count of pools made so far. Each thread has
+a few thread_locals of its own: plain values and pointers, and the state it
+sleeps on. A host that audits its globals lists those.
+
+A `fork()` while a pool is alive leaves a child without the pool's threads:
+the child may only `exec` or `_exit`. `std::exit` inside a task runs the
+static destructors on that thread, so a `Pool` that is a static is shut
+down from inside a task, and the program ends saying so; leave from a task
+with `_exit` or `std::quick_exit`, or by returning from `main`.
 
 ## Building
 
@@ -288,7 +297,7 @@ the no-exceptions embedding and the installed package. Each build lives in
 its own `build-hamr-<name>` directory, and the report times every test
 case. `hamr list` shows each step's budget and recent times.
 
-Linux is supported, and every push to `dev` is built and tested there (the
+64-bit Linux is supported, and every push to `dev` is built and tested there (the
 Linux badge above): GCC in Debug and Release, with the portable sleep,
 without thread records and under each sanitizer, and Clang in Release. A release on `main` is a commit that passed there first. Windows and macOS are not supported yet: the thread naming, the OS
 thread id and the stack walk used by parking are Linux and POSIX calls

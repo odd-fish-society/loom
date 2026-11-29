@@ -142,6 +142,7 @@ struct alignas(64) TaskSlot
 	std::atomic<uint32_t> nextBatch{ kNoSlot };        // 44
 	alignas(16) uint8_t inlineData[48]; // 48: the Submit(F) convenience
 };
+static_assert(sizeof(void*) == 8, "loom supports 64-bit targets only (the slot layout assumes 8-byte pointers)");
 static_assert(offsetof(TaskSlot, nextBatch) + sizeof(uint32_t) <= 48 && offsetof(TaskSlot, inlineData) == 48,
 	"the submit/run fields stay in the first cache line");
 // A free batch head lists its slots in bytes [0, 36) and [48, 64): plain
