@@ -16,12 +16,12 @@ inline-callable storage), so a plain task moves one line between cores. Chunks n
 move, so a slot index is valid on any thread without a lock.
 
 Free slots live in two places. Each thread with a deque (the main thread and
-the workers) keeps a small cache of up to 30 slots: it allocates from the
+the workers) keeps a small cache of up to 28 slots: it allocates from the
 cache and finished tasks land in it. The rest sit on one shared lock-free
-stack of *batches* of up to 15 slots (a Treiber stack whose head carries a
+stack of *batches* of up to 14 slots (a Treiber stack whose head carries a
 32-bit tag against ABA). A cache trades with the stack a whole batch per
 compare-and-swap: an empty cache pops a batch, a full one pushes its newest
-15. A worker going to sleep flushes its whole cache, so idle threads never
+14. A worker going to sleep flushes its whole cache, so idle threads never
 sit on slots another thread needs. Threads without a cache take one slot from
 a batch (pushing back the rest) and return slots one at a time.
 

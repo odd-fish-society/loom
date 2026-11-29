@@ -144,10 +144,11 @@ struct alignas(64) TaskSlot
 };
 static_assert(offsetof(TaskSlot, nextBatch) + sizeof(uint32_t) <= 48 && offsetof(TaskSlot, inlineData) == 48,
 	"the submit/run fields stay in the first cache line");
-// A free batch head lists its slots in bytes [0, 40) and [48, 64): plain
-// fields only (no atomic), and clear of batchCount and nextBatch.
-static_assert(offsetof(TaskSlot, batchCount) == 40 && offsetof(TaskSlot, nextBatch) == 44,
-	"the free-batch list bytes [0, 40) and [48, 64) hold no free-list field");
+// A free batch head lists its slots in bytes [0, 36) and [48, 64): plain
+// fields only (no atomic: groupNext is the first after them), and clear of
+// batchCount and nextBatch.
+static_assert(offsetof(TaskSlot, groupNext) == 36 && offsetof(TaskSlot, batchCount) == 40 && offsetof(TaskSlot, nextBatch) == 44,
+	"the free-batch list bytes [0, 36) and [48, 64) hold no atomic and no free-list field");
 // An owned callable takes inlineData's first kOwnedInlineSize bytes; its
 // destroy function the rest.
 static constexpr size_t kOwnedDestroyOffset = detail::kOwnedInlineSize;
@@ -160,10 +161,10 @@ static constexpr uint32_t kSlotChunkBits = 12;
 static constexpr uint32_t kSlotChunkSize = 1u << kSlotChunkBits;
 static constexpr uint32_t kMaxSlotChunks = 1024; // 4M slots
 // Free slots move between a thread's cache and the shared stack this many at
-// a time (a head slot listing up to 14 more); a cache holds at most twice that.
+// a time (a head slot listing up to 13 more); a cache holds at most twice that.
 // The list lives in the head's FIRST cache line, in bytes a free slot does not
-// use: [0, 40) (the task fields) and [48, 64) (the start of inlineData).
-static constexpr uint32_t kSlotBatchLow = 40 / sizeof(uint32_t);
+// use: [0, 36) (the task fields before groupNext) and [48, 64) (the start of inlineData).
+static constexpr uint32_t kSlotBatchLow = offsetof(TaskSlot, groupNext) / sizeof(uint32_t);
 static constexpr uint32_t kSlotBatchListed = kSlotBatchLow + 16 / sizeof(uint32_t);
 static constexpr uint32_t kSlotBatch = 1 + kSlotBatchListed;
 static constexpr uint32_t kSlotCacheMax = 2 * kSlotBatch;
