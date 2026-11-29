@@ -1241,6 +1241,11 @@ int WorkerCount(); // see Introspection below
 // proxy rather than a reference (a vector<bool>). `op` is called from
 // several threads at once. Exceptions propagate as in ParallelFor.
 namespace detail {
+// A size_t index as an iterator's own difference type, so indexing an
+// iterator that is not a pointer converts nothing implicitly.
+template <typename It>
+constexpr std::iter_difference_t<It> Idx(size_t i) { return static_cast<std::iter_difference_t<It>>(i); }
+
 template <bool Inclusive, typename InIt, typename OutIt, typename T, typename Op>
 void ParallelScan(InIt first, InIt last, OutIt out, T init, Op& op)
 {
@@ -1252,13 +1257,13 @@ void ParallelScan(InIt first, InIt last, OutIt out, T init, Op& op)
 		{
 			if constexpr (Inclusive)
 			{
-				acc = op(std::move(acc), first[i]);
-				out[i] = acc;
+				acc = op(std::move(acc), first[Idx<InIt>(i)]);
+				out[Idx<OutIt>(i)] = acc;
 			}
 			else
 			{
-				T value = first[i]; // read before the write: out may be first
-				out[i] = acc;
+				T value = first[Idx<InIt>(i)]; // read before the write: out may be first
+				out[Idx<OutIt>(i)] = acc;
 				acc = op(std::move(acc), std::move(value));
 			}
 		}
@@ -1276,18 +1281,18 @@ void ParallelScan(InIt first, InIt last, OutIt out, T init, Op& op)
 	const size_t chunks = (n - 1) / chunkSize + 1;
 	// A round of chunks is reduced, then scanned while it is still in the
 	// shared cache, so the input comes from memory about once, not twice.
-	const size_t round = std::min<size_t>(32, 2 * ((size_t)std::max(1, WorkerCount()) + 1));
+	const size_t round = std::min<size_t>(32, 2 * ((size_t)(std::max)(1, WorkerCount()) + 1));
 	std::vector<std::optional<T>> totals(round);
 	std::optional<T> offset;
 	offset.emplace(std::move(init));
 	for (size_t c0 = 0; c0 < chunks; c0 += round)
 	{
-		const size_t c1 = std::min(chunks, c0 + round);
-		const size_t b0 = c0 * chunkSize, b1 = std::min(n, c1 * chunkSize);
+		const size_t c1 = (std::min)(chunks, c0 + round);
+		const size_t b0 = c0 * chunkSize, b1 = (std::min)(n, c1 * chunkSize);
 		ParallelFor(b0, b1, chunkSize, [&](size_t b, size_t e) {
-			T acc = first[b];
+			T acc = first[Idx<InIt>(b)];
 			for (size_t i = b + 1; i < e; i++)
-				acc = op(std::move(acc), first[i]);
+				acc = op(std::move(acc), first[Idx<InIt>(i)]);
 			totals[b / chunkSize - c0].emplace(std::move(acc));
 		});
 		std::vector<std::optional<T>> offsets(c1 - c0);
@@ -1493,7 +1498,7 @@ void SampleSort(It first, size_t n, Comp& comp, int depth, size_t leaf)
 	std::vector<size_t> sample(buckets * kOversample);
 	for (size_t k = 0; k < sample.size(); k++)
 		sample[k] = (k * n + n / 2) / sample.size();
-	std::sort(sample.begin(), sample.end(), [&](size_t a, size_t b) { return comp(first[a], first[b]); });
+	std::sort(sample.begin(), sample.end(), [&](size_t a, size_t b) { return comp(first[Idx<It>(a)], first[Idx<It>(b)]); });
 	std::vector<size_t> splitters(buckets - 1);
 	for (size_t b = 0; b + 1 < buckets; b++)
 		splitters[b] = sample[(b + 1) * kOversample];
@@ -1503,7 +1508,7 @@ void SampleSort(It first, size_t n, Comp& comp, int depth, size_t leaf)
 		while (lo < hi)
 		{
 			const size_t mid = (lo + hi) / 2;
-			if (comp(x, first[splitters[mid]]))
+			if (comp(x, first[Idx<It>(splitters[mid])]))
 				hi = mid;
 			else
 				lo = mid + 1;
@@ -1518,7 +1523,7 @@ void SampleSort(It first, size_t n, Comp& comp, int depth, size_t leaf)
 		size_t* mine = &counts[(b / chunkSize) * buckets];
 		for (size_t i = b; i < e; i++)
 		{
-			const size_t k = bucketOf(first[i]);
+			const size_t k = bucketOf(first[Idx<It>(i)]);
 			ids[i] = (uint16_t)k;
 			mine[k]++;
 		}
@@ -1545,7 +1550,7 @@ void SampleSort(It first, size_t n, Comp& comp, int depth, size_t leaf)
 	ParallelFor(0, n, chunkSize, [&](size_t b, size_t e) {
 		size_t* place = &counts[(b / chunkSize) * buckets];
 		for (size_t i = b; i < e; i++)
-			::new (static_cast<void*>(buf + place[ids[i]]++)) T(std::move(first[i]));
+			::new (static_cast<void*>(buf + place[ids[i]]++)) T(std::move(first[Idx<It>(i)]));
 	});
 	// Every element back in the range and the buffer's destroyed, whatever
 	// happened before: so it allocates nothing (a ParallelFor would), and
@@ -1561,7 +1566,7 @@ void SampleSort(It first, size_t n, Comp& comp, int depth, size_t leaf)
 		{
 			for (size_t i = 0; i < n; i++)
 			{
-				first[(std::ptrdiff_t)i] = std::move(buf[i]);
+				first[Idx<It>(i)] = std::move(buf[i]);
 				buf[i].~T();
 			}
 			return;
@@ -1570,10 +1575,10 @@ void SampleSort(It first, size_t n, Comp& comp, int depth, size_t leaf)
 		ScopedCounter moved((int)pieces);
 		for (size_t c = 0; c < pieces; c++)
 			Submit([&back, c] {
-				const size_t end = std::min(back.n, (c + 1) * back.chunk);
+				const size_t end = (std::min)(back.n, (c + 1) * back.chunk);
 				for (size_t i = c * back.chunk; i < end; i++)
 				{
-					back.first[(std::ptrdiff_t)i] = std::move(back.buf[i]);
+					back.first[Idx<It>(i)] = std::move(back.buf[i]);
 					back.buf[i].~T();
 				}
 			}, TaskDesc{ .signals = moved.Get() });
