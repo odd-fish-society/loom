@@ -120,7 +120,8 @@ struct TaskDesc
 struct PoolConfig
 {
 	// Default: one less than the CPUs this process may use (its affinity
-	// mask, capped by its cgroup's CPU quota), and at least 1.
+	// mask, capped by the CPU quota of its cgroup and of every cgroup above
+	// it), and at least 1.
 	int      workerCount = -1;
 	// The task-slot pool's starting size, rounded up to 4096s. It grows (with
 	// a warning) when more tasks are live at once, up to 4194304; past that

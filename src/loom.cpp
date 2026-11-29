@@ -1339,7 +1339,9 @@ static int UsableCpus()
 					path.pop_back();
 			}
 		std::fclose(f);
-		if (!path.empty())
+		// Its cgroup and every one above it: a quota on a parent (a systemd
+		// slice) limits the process as much as its own.
+		while (!path.empty())
 		{
 			if (FILE* m = std::fopen(("/sys/fs/cgroup" + path + "/cpu.max").c_str(), "r"))
 			{
@@ -1353,6 +1355,10 @@ static int UsableCpus()
 				}
 				std::fclose(m);
 			}
+			if (path == "/")
+				break;
+			const size_t slash = path.find_last_of('/');
+			path = slash == 0 || slash == std::string::npos ? "/" : path.substr(0, slash);
 		}
 	}
 #endif
