@@ -440,6 +440,9 @@ struct alignas(64) CounterState
 	// reads `cancelled` before it runs.
 	alignas(64) std::atomic<bool> alive{ false };
 	std::atomic<uint32_t> generation{ 0 };
+	// How many counters this entry has held and lost. A wait compares it, not
+	// the handle's 12-bit generation, which comes round again after 4095.
+	std::atomic<uint64_t> lifetimes{ 0 };
 	std::atomic<bool>     failed{ false };
 	std::atomic<bool>     cancelled{ false }; // Cancel, or a task's exception
 };
@@ -950,14 +953,15 @@ static CounterState* ResolveCounter(PoolState& P, CounterHandle h)
 	return &c;
 }
 
-// Whether a counter a wait resolved is still the one its handle names. A
-// counter may be destroyed (once zero) while a woken waiter has yet to
-// return, and its entry handed out again: the waiter must not wait on the
-// new one. Read after an acquire load of the count, which a reused entry's
-// CreateCounter publishes with release after the destroy's generation bump.
-static bool StillCounter(const CounterState& c, CounterHandle h)
+// Whether a counter a wait resolved is still the one it began on (`life`:
+// the entry's lifetimes then). A counter may be destroyed (once zero) while a
+// woken waiter has yet to return, and its entry handed out again, any number
+// of times: the waiter must not wait on the new one. Read after an acquire
+// load of the count, which a reused entry's CreateCounter publishes with
+// release after the destroy's bump.
+static bool StillCounter(const CounterState& c, uint64_t life)
 {
-	return c.alive.load(std::memory_order_relaxed) && c.generation.load(std::memory_order_relaxed) == HandleGeneration(h);
+	return c.alive.load(std::memory_order_relaxed) && c.lifetimes.load(std::memory_order_relaxed) == life;
 }
 
 // Handle -> state, or null, as ResolveCounter (limiter handles pack the same way).
@@ -1020,6 +1024,8 @@ static constexpr int kTestPointUnitFreed = 1;
 static constexpr int kTestPointTaskReturned = 2;
 // PumpMainThreadTasks has loaded the active pool.
 static constexpr int kTestPointPumpLoaded = 3;
+// A WaitFor has woken from a sleep on its counter and not yet looked at it again.
+static constexpr int kTestPointWaitWoken = 4;
 
 // A unit given back while the count was below zero: someone is owed it, a
 // lowered limit's debt or a waiting task. Returns the task it went to (which
@@ -3023,10 +3029,11 @@ void DestroyCounter(CounterHandle h)
 	c->alive.store(false, std::memory_order_relaxed);
 	// Wrap the packed generation explicitly: the 12-bit field must never
 	// exceed 0xFFF or the (gen << 20) pack overflows into the index bits. A
-	// wrapped generation is safe: no stale handle survives 4096 lifecycles of
-	// its slot.
+	// handle 4095 lifetimes stale then names the entry's counter again: only
+	// misuse keeps one that long, and a wait compares lifetimes instead.
 	const uint32_t next = (c->generation.load(std::memory_order_relaxed) + 1) & 0xFFF;
 	c->generation.store(next == 0 ? 1 : next, std::memory_order_relaxed);
+	c->lifetimes.store(c->lifetimes.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
 	P.freeCounters.push_back(HandleIndex(h));
 }
 
@@ -3540,7 +3547,7 @@ static bool HasEntryInRegion(PoolState& P, const std::deque<uint32_t>& q, uint32
 // whatever else this thread may run, re-checks, sleeps, and unregisters.
 // True when a waker took this thread off the idle list for pool work: that
 // wake is this thread's to use or to pass on.
-static bool SleepOnCounter(PoolState& P, CounterState& c, CounterHandle h, bool help, Deadline deadline)
+static bool SleepOnCounter(PoolState& P, CounterState& c, uint64_t life, bool help, Deadline deadline)
 {
 	Waiter& w = t_Waiter;
 	w.isWorker = false;
@@ -3549,7 +3556,7 @@ static bool SleepOnCounter(PoolState& P, CounterState& c, CounterHandle h, bool 
 	w.word.store(kArmed, std::memory_order_relaxed);
 	{
 		std::lock_guard<std::mutex> lock(c.mutex);
-		if (c.count.load(std::memory_order_acquire) == 0 || !StillCounter(c, h))
+		if (c.count.load(std::memory_order_acquire) == 0 || !StillCounter(c, life))
 			return false;
 		w.threadIndex = CurrentThreadIndex();
 		LOOM_OR_FATAL("registering a wait", c.waiters.push_back(&w));
@@ -3655,6 +3662,7 @@ static bool WaitUntil(CounterHandle h, Help help, Deadline deadline)
 	assert(c && "waiting on an invalid/destroyed counter");
 	if (!c)
 		return true;
+	const uint64_t life = c->lifetimes.load(std::memory_order_relaxed);
 
 	const int threadIndex = CurrentThreadIndex();
 	WorkerCtx* ctx = CurrentCtx(P);
@@ -3690,7 +3698,7 @@ static bool WaitUntil(CounterHandle h, Help help, Deadline deadline)
 	bool wokenForWork = false;
 	// A counter destroyed once zero, while this wait had yet to return,
 	// counts as reached (StillCounter).
-	while (c->count.load(std::memory_order_acquire) != 0 && StillCounter(*c, h))
+	while (c->count.load(std::memory_order_acquire) != 0 && StillCounter(*c, life))
 	{
 		// Checked between tasks, never during one: a helped task can overrun.
 		if (deadline != kNoDeadline && std::chrono::steady_clock::now() >= deadline)
@@ -3698,7 +3706,7 @@ static bool WaitUntil(CounterHandle h, Help help, Deadline deadline)
 			// The tasks this wait ran may be what was left: their signals
 			// count before it gives up.
 			FlushDeferredSignals(P, ctx);
-			reached = c->count.load(std::memory_order_acquire) == 0 || !StillCounter(*c, h);
+			reached = c->count.load(std::memory_order_acquire) == 0 || !StillCounter(*c, life);
 			break;
 		}
 		if (help == Help::WhileWaiting && TryHelpIn(P, true, &wokenForWork))
@@ -3714,8 +3722,9 @@ static bool WaitUntil(CounterHandle h, Help help, Deadline deadline)
 		// on a pool thread), nothing is left to bring the count down.
 		if (P.stop.load(std::memory_order_relaxed))
 			Fatal("WaitFor after Shutdown stopped the pool's threads, on a counter that is not zero (from a thread-local destructor on a pool thread?)");
-		if (SleepOnCounter(P, *c, h, help == Help::WhileWaiting, deadline))
+		if (SleepOnCounter(P, *c, life, help == Help::WhileWaiting, deadline))
 			wokenForWork = true;
+		LOOM_TEST_POINT(kTestPointWaitWoken);
 	}
 	// Never return to the caller holding signals: it may block on anything.
 	FlushDeferredSignals(P, ctx);
@@ -3736,7 +3745,7 @@ static bool WaitUntil(CounterHandle h, Help help, Deadline deadline)
 		debug->inTask.store(outerInTask, std::memory_order_relaxed);
 	}
 #if defined(__cpp_exceptions)
-	if (reached && c->failed.load(std::memory_order_acquire) && StillCounter(*c, h))
+	if (reached && c->failed.load(std::memory_order_acquire) && StillCounter(*c, life))
 	{
 		std::exception_ptr error;
 		{

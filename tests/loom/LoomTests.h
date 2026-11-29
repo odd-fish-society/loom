@@ -5880,6 +5880,81 @@ TEST_CASE("loom: Shutdown — on another thread, returns only once a pump that l
 	loom::detail::SetTestHook(nullptr);
 	CHECK_FALSE(early.load());
 }
+
+// Holds the marked thread's wait once it has woken from its counter, until released.
+struct WaitWokenHeld
+{
+	static inline std::atomic<std::thread::id> who{};
+	static inline std::atomic<bool> held{ false }, release{ false };
+	static void Hook(int point)
+	{
+		if (point != 4 || who.load() != std::this_thread::get_id()) // 4: a wait woke from its counter
+			return;
+		who = std::thread::id{};
+		held = true;
+		while (!release)
+			std::this_thread::yield();
+	}
+};
+
+static bool SleepsOn(loom::CounterHandle h)
+{
+	for (const loom::DebugCounter& c : loom::CaptureDebugState().counters)
+		if (c.handle == h)
+			return !c.sleepers.empty();
+	return false;
+}
+
+TEST_CASE("loom: counters — a wait woken as its counter reached zero returns, however often the entry is reused first")
+{
+	// A wait told its counter from a later one in the same entry by the
+	// handle's 12-bit generation, which comes round again: a wait held for
+	// 4095 of the entry's lifetimes after its counter reached zero found its
+	// handle naming a new counter, and waited on that one.
+	loom::Pool pool(loom::PoolConfig{ .workerCount = 0, .maxCounters = 1 });
+	loom::DestroyCounter(loom::CreateCounter(0)); // a generation that comes round again when it wraps
+	const loom::CounterHandle h = loom::CreateCounter(1);
+	WaitWokenHeld::held = false;
+	WaitWokenHeld::release = false;
+	loom::detail::SetTestHook(&WaitWokenHeld::Hook);
+	std::atomic<bool> returned{ false };
+	std::thread waiter([&] {
+		WaitWokenHeld::who = std::this_thread::get_id();
+		loom::WaitFor(h, loom::Help::BlockOnly);
+		returned = true;
+	});
+	while (!SleepsOn(h))
+		std::this_thread::yield();
+	loom::Signal(h);
+	while (!WaitWokenHeld::held)
+		std::this_thread::yield();
+	loom::DestroyCounter(h);
+	// Cycle the one entry until a counter gets the old handle.
+	loom::CounterHandle again = loom::kInvalidCounter;
+	for (int i = 0; i < 3 * 4096; i++)
+	{
+		const loom::CounterHandle c = loom::CreateCounter(1);
+		if (c == h)
+		{
+			again = c;
+			break;
+		}
+		loom::Signal(c);
+		loom::DestroyCounter(c);
+	}
+	CHECK(again != loom::kInvalidCounter); // the handle came round
+	WaitWokenHeld::release = true;
+	const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+	while (!returned && std::chrono::steady_clock::now() < until)
+		std::this_thread::yield();
+	CHECK(returned.load()); // it waited on the new counter instead
+	if (again != loom::kInvalidCounter)
+		loom::Signal(again);
+	waiter.join();
+	loom::detail::SetTestHook(nullptr);
+	if (again != loom::kInvalidCounter)
+		loom::DestroyCounter(again);
+}
 #endif
 
 struct SubmitsOnExit
