@@ -7,6 +7,7 @@
 # can't break unnoticed, and two more check loom as an engine embeds it,
 # without exceptions and without the suite, and as a CMake package:
 # installed and found with find_package, and added with add_subdirectory.
+# The docs job checks and renders loom's docs with Lantern.
 name: Linux
 
 # dev is where streams land and every push is checked. main moves only to a
@@ -172,3 +173,19 @@ jobs:
           cmake -S tests/package -B consumer-source -DLOOM_SOURCE_DIR="$GITHUB_WORKSPACE"
           cmake --build consumer-source -j "$(nproc)"
           consumer-source/loom_package_check
+
+  docs:
+    name: docs
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: odd-fish-society/lantern/.github/actions/setup-lantern@v0.1.0
+        with:
+          version: 0.1.0
+
+      - name: Check and render the docs
+        run: |
+          lantern check
+          lantern render --out site

@@ -9,7 +9,7 @@
 //   - the call threw bad_alloc, and the pool is still whole: more work runs,
 //     no task is left live, and Shutdown is clean;
 //   - loom ended the program, saying it ran out of memory where it could not
-//     back out (docs/rules.md, "Out of memory").
+//     back out (docs/manual/rules.md, "Out of memory").
 // A crash, a hang, a lost element or any other abort fails the scenario.
 // Its own executable: the replacement operator new would change every test
 // of the main suite.

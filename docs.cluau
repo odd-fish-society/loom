@@ -1,0 +1,25 @@
+// loom's documentation, built with Lantern (github.com/odd-fish-society/lantern):
+//
+//     lantern check                  the gate: links, pages, coverage
+//     lantern render --serve         the site, at http://127.0.0.1:8040/
+//
+// The manual is docs/manual/ (the rules, the design); the API pages come
+// from the public headers in include/loom/.
+
+const lantern = require("@lantern/project")
+
+const project = lantern.project("loom", {
+	title = "loom",
+	version = lantern.versionFrom("include/loom/loom_version.h"),
+	intro = "A task and threading library for C++20: one pool of worker threads, dedicated threads and lanes, atomic counters as the only synchronisation primitive, and help-while-waiting, so a thread that waits on work runs eligible tasks instead of sleeping.",
+})
+
+project:sections({
+	{ id = "guide", title = "Guide" },
+	{ id = "internals", title = "Internals" },
+})
+project:pages("docs/manual/**/*.md")
+
+project:cpp({ headers = "include/loom/*.h", plain = true })
+
+project:coverage({ baseline = "docs/coverage.baseline.txt" })

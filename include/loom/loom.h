@@ -24,7 +24,7 @@
 //     never scheduling ORDER. Order-independent outputs only.
 //
 // Internals: per-worker work-stealing deques, lock-free task slots,
-// counters that lock only on their final signal; docs/design.md has the
+// counters that lock only on their final signal; docs/manual/design.md has the
 // details. Shutdown is drain-or-assert: abandoned queued tasks are a bug.
 
 #include <algorithm>
@@ -198,7 +198,7 @@ private:
 void Submit(const TaskDesc&);
 // A batch: much cheaper per task than one Submit per task when there are many
 // (runnable AnyWorker tasks are handed to the workers in groups; see
-// docs/design.md). Prefer it whenever the tasks are known together.
+// docs/manual/design.md). Prefer it whenever the tasks are known together.
 void Submit(std::span<const TaskDesc>);
 
 // Convenience: submits any callable. Where it is stored:
@@ -614,6 +614,7 @@ public:
 	Future() = default;
 	~Future() { Reset(); }
 	Future(Future&& other) noexcept : m_State(std::exchange(other.m_State, nullptr)) {}
+	// Takes the other future's result, letting go of this one's first.
 	Future& operator=(Future&& other) noexcept
 	{
 		if (this != &other)
@@ -730,6 +731,8 @@ public:
 	// Completes the future with BrokenPromise if it was never set.
 	~Promise() { Abandon(); }
 	Promise(Promise&& other) noexcept : m_State(std::exchange(other.m_State, nullptr)), m_Set(other.m_Set), m_Taken(other.m_Taken) {}
+	// Takes the other promise's result to set, abandoning this one's first
+	// (its future completes with BrokenPromise if it was never set).
 	Promise& operator=(Promise&& other) noexcept
 	{
 		if (this != &other)

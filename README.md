@@ -201,8 +201,8 @@ counter and limiter is doing.
 
 The rules that keep this safe (no helping while holding a lock, no blocking
 IO on workers, no ambient thread-local assumptions) are in
-[`docs/rules.md`](docs/rules.md); the internals in
-[`docs/design.md`](docs/design.md). [`CHANGELOG.md`](CHANGELOG.md) lists
+[`docs/manual/rules.md`](docs/manual/rules.md); the internals in
+[`docs/manual/design.md`](docs/manual/design.md). [`CHANGELOG.md`](CHANGELOG.md) lists
 what each release added and what, if anything, an existing caller must
 change.
 
@@ -262,7 +262,7 @@ nothing is left live at the end. `fuzz.py run` runs many seeds in parallel
 and keeps the log of each that fails, headed with its seed and size
 (`loom_fuzz --seed S --size N` runs it again); `fuzz.py shrink` cuts a
 failing program down to the operations that still fail. The generated programs keep to
-[`docs/rules.md`](docs/rules.md), so a hang is loom's: `--block-only`
+[`docs/manual/rules.md`](docs/manual/rules.md), so a hang is loom's: `--block-only`
 (`--extra=--block-only` through `fuzz.py`) adds BlockOnly waits, which the
 rules allow only when another thread is free, and can hang without loom
 being wrong.

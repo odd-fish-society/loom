@@ -31,7 +31,7 @@
 
 namespace loom {
 
-// The internals in brief (docs/design.md has the long form):
+// The internals in brief (docs/manual/design.md has the long form):
 //   - Task slots live in fixed chunks that never move. Free slots sit in a
 //     small per-thread cache and on a lock-free (tagged Treiber) stack of
 //     batches the caches trade with 15 at a time. Submitting and finishing a

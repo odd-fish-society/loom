@@ -4,3 +4,4 @@
 !/build/*.cluau
 .hamr/
 .kiln/
+/site/

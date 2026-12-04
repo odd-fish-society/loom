@@ -1,3 +1,9 @@
+---
+title: Design
+section: internals
+order: 0
+---
+
 # Design
 
 This is a draft of how loom works inside; the header (`include/loom/loom.h`)

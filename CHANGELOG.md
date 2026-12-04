@@ -43,6 +43,13 @@ any later version, check these:
   continuations to read the value instead of copying it, and main-thread
   work runs only on the thread that made the pool.
 
+## Unreleased
+
+- The docs are built with Lantern: `docs.cluau` declares them, the design
+  and the rules are manual pages (`docs/manual/`), the API pages come from
+  the public headers, each release publishes the site to GitHub Pages and
+  attaches its database, and CI runs `lantern check`.
+
 ## 0.21.2 (2026-11-29): a woken wait, a thread's exit, and mixed exception builds
 
 Fixes:

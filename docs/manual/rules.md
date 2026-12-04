@@ -1,3 +1,9 @@
+---
+title: The rules
+section: guide
+order: 0
+---
+
 # The rules
 
 loom keeps its own state consistent under any interleaving. These rules keep

@@ -667,7 +667,7 @@ struct Pending
 };
 
 // What a piece of work may use. The restrictions keep the generated program
-// within the rules (docs/rules.md), so that a hang is loom's:
+// within the rules (docs/manual/rules.md), so that a hang is loom's:
 //   - a BlockOnly wait (canBlock) only waits for AnyWorker work with no
 //     limiter: a unit can be held by a task queued for the main thread or a
 //     dedicated thread, which would then be needed;
@@ -2094,7 +2094,7 @@ void WorkLimited(Rng& r, int size, const WorkCtx& ctx)
 	if (ordered)
 	{
 		// High ones newest first: each goes to the front of the waiting list
-		// (docs/design.md, Limiters: "a High task at the front").
+		// (docs/manual/design.md, Limiters: "a High task at the front").
 		std::vector<int> want{ 0 };
 		for (int i = k - 1; i >= 1; i--)
 			if (ts[(size_t)i]->place.pri == Priority::High)
