@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>loom::ParkWakeFn - loom</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="../index.html">loom docs</a>
+  <div class="search">
+    <input id="search" type="search" placeholder="Search the docs" autocomplete="off" aria-label="Search the docs">
+    <ol id="results" hidden></ol>
+  </div>
+</header>
+<div class="layout">
+  <nav class="side" aria-label="Contents">
+    <h2>Guide</h2>
+    <a href="../manual/rules.html">The rules</a>
+    <h2>Internals</h2>
+    <a href="../manual/design.html">Design</a>
+    <h2>Reference</h2>
+    <a href="../index/types.html">Types</a>
+    <a href="../index/functions.html">Functions</a>
+
+  </nav>
+  <main class="page">
+<article>
+<h1 id="loom-parkwakefn">loom::ParkWakeFn</h1>
+<p><em>Type</em></p>
+<p>A thread outside the pool that runs engine code (the hot-reload listener, the profiler writer) joins the park as a participant: ParkAll calls its <code>wake</code> (from the requesting thread) so it reaches its known wait point, where it calls ParkPoint.</p>
+<p>Only participants call ParkPoint: their check-ins are counted, not told apart. Unregistering a participant waits for a <code>wake</code> call in flight, so <code>user</code> may be freed once it returns. <code>wake</code> must not throw: if it does, the program ends, saying so. No-ops with no active pool.</p>
+<div class="table-wrap"><table>
+<tr><th></th><th></th></tr>
+<tr><td>Type</td><td><code>void (*)(void* user)</code></td></tr>
+</table></div>
+</article>
+    <footer class="foot">loom documentation · 255 entries</footer>
+  </main>
+</div>
+<script>window.DOC_ROOT = "../";</script>
+<script src="../search.js"></script>
+</body>
+</html>

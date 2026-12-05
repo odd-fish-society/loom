@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>loom::DebugRegion - loom</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="../index.html">loom docs</a>
+  <div class="search">
+    <input id="search" type="search" placeholder="Search the docs" autocomplete="off" aria-label="Search the docs">
+    <ol id="results" hidden></ol>
+  </div>
+</header>
+<div class="layout">
+  <nav class="side" aria-label="Contents">
+    <h2>Guide</h2>
+    <a href="../manual/rules.html">The rules</a>
+    <h2>Internals</h2>
+    <a href="../manual/design.html">Design</a>
+    <h2>Reference</h2>
+    <a href="../index/types.html">Types</a>
+    <a href="../index/functions.html">Functions</a>
+
+  </nav>
+  <main class="page">
+<article>
+<h1 id="loom-debugregion">loom::DebugRegion</h1>
+<p><em>Type</em></p>
+<p>An Isolated region that a thread is in or that has tasks queued.</p>
+<p>Only the queues read under a lock are counted: a worker's own deque is not, so a region's tasks queued there are missing. The counts are queue entries: the tasks of one Submit of a span may share an entry.</p>
+<h2 id="members">Members</h2>
+<div class="table-wrap"><table>
+<tr><th>Name</th><th>Type</th><th>Description</th></tr>
+<tr><td><a href="../member/loom~3A~3ADebugRegion.region.html">region</a></td><td><code>uint32_t</code></td><td></td></tr>
+<tr><td><a href="../member/loom~3A~3ADebugRegion.threads.html">threads</a></td><td><code>std::vector&lt;int&gt;</code></td><td>thread indices in the region now</td></tr>
+<tr><td><a href="../member/loom~3A~3ADebugRegion.mainQueued.html">mainQueued</a></td><td><code>int</code></td><td>in the main thread's queue</td></tr>
+<tr><td><a href="../member/loom~3A~3ADebugRegion.dedicatedQueued.html">dedicatedQueued</a></td><td><code>int</code></td><td>in the dedicated threads' queues</td></tr>
+<tr><td><a href="../member/loom~3A~3ADebugRegion.sharedQueued.html">sharedQueued</a></td><td><code>int</code></td><td>in the queue the workers share</td></tr>
+</table></div>
+</article>
+    <footer class="foot">loom documentation · 255 entries</footer>
+  </main>
+</div>
+<script>window.DOC_ROOT = "../";</script>
+<script src="../search.js"></script>
+</body>
+</html>

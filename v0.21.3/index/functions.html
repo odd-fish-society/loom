@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Functions - loom</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="../index.html">loom docs</a>
+  <div class="search">
+    <input id="search" type="search" placeholder="Search the docs" autocomplete="off" aria-label="Search the docs">
+    <ol id="results" hidden></ol>
+  </div>
+</header>
+<div class="layout">
+  <nav class="side" aria-label="Contents">
+    <h2>Guide</h2>
+    <a href="../manual/rules.html">The rules</a>
+    <h2>Internals</h2>
+    <a href="../manual/design.html">Design</a>
+    <h2>Reference</h2>
+    <a href="../index/types.html">Types</a>
+    <a href="../index/functions.html" class="current">Functions</a>
+
+  </nav>
+  <main class="page">
+<article>
+<h1 id="functions">Functions</h1>
+<h2 id="functions-1">Functions</h2>
+<div class="table-wrap"><table>
+<tr><th>Name</th><th>Description</th></tr>
+<tr><td><a href="../function/loom~3A~3AAcquireLane.html">loom::AcquireLane</a></td><td></td></tr>
+<tr><td><a href="../function/loom~3A~3AAddToCounter.html">loom::AddToCounter</a></td><td>Raises a count that has not reached zero yet by n, for work that finds more work as it runs (a tree walk, culling a bounding-volume hierarchy): a task that signals the counter adds 1 for each task it submits that will signal it too, so one counter and one wait cover the whole tree, with no task waiting for its children.</td></tr>
+<tr><td><a href="../function/loom~3A~3AAfter.html">loom::After</a></td><td>The span is read when the coroutine suspends and again as it resumes (for a failed counter's error), so its storage must live until co_await returns; a braced list in the co_await expression does.</td></tr>
+<tr><td><a href="../function/loom~3A~3AAsync.html">loom::Async</a></td><td></td></tr>
+<tr><td><a href="../function/loom~3A~3ACancel.html">loom::Cancel</a></td><td>Cancels the work behind a counter: tasks that signal it and have not started are skipped (they still signal it, so WaitFor returns as usual).</td></tr>
+<tr><td><a href="../function/loom~3A~3ACaptureDebugState.html">loom::CaptureDebugState</a></td><td></td></tr>
+<tr><td><a href="../function/loom~3A~3ACaptureReturnAddresses.html">loom::CaptureReturnAddresses</a></td><td>The calling thread's return addresses, innermost first: a frame-pointer walk bounded by the thread's stack (every dev TU keeps frame pointers).</td></tr>
+<tr><td><a href="../function/loom~3A~3ACount.html">loom::Count</a></td><td>The current count.</td></tr>
+<tr><td><a href="../function/loom~3A~3ACreateCounter.html">loom::CreateCounter</a></td><td>---- Counters (the only synchronization primitive) -------------------------</td></tr>
+<tr><td><a href="../function/loom~3A~3ACreateLimiter.html">loom::CreateLimiter</a></td><td>---- Concurrency limits ------------------------------------------------------- A limiter caps how many of its tasks are in flight at once, so a kind of work cannot take every worker: asset decompression on at most 4 threads while the frame keeps the rest, or uploads that each need one of N staging buffers.</td></tr>
+<tr><td><a href="../function/loom~3A~3ACurrentLimiterUnit.html">loom::CurrentLimiterUnit</a></td><td></td></tr>
+<tr><td><a href="../function/loom~3A~3ACurrentOsThreadId.html">loom::CurrentOsThreadId</a></td><td></td></tr>
+<tr><td><a href="../function/loom~3A~3ACurrentThreadIndex.html">loom::CurrentThreadIndex</a></td><td>---- Thread identity ------------------------------------------------------- A stable small index for the CALLING thread, taken on its first call into loom (a pool's construction, for the thread that builds it; a worker's or dedicated thread's start).</td></tr>
+<tr><td><a href="../function/loom~3A~3ADebugDump.html">loom::DebugDump</a></td><td>both of the above</td></tr>
+<tr><td><a href="../function/loom~3A~3ADestroyCounter.html">loom::DestroyCounter</a></td><td>Asserts the count is zero and no task waits for it.</td></tr>
+<tr><td><a href="../function/loom~3A~3ADestroyLimiter.html">loom::DestroyLimiter</a></td><td>asserts none of its tasks is live</td></tr>
+<tr><td><a href="../function/loom~3A~3AFormatDebugState.html">loom::FormatDebugState</a></td><td></td></tr>
+<tr><td><a href="../function/loom~3A~3AHasActivePool.html">loom::HasActivePool</a></td><td></td></tr>
+<tr><td><a href="../function/loom~3A~3AHeldUnits.html">loom::HeldUnits</a></td><td>The units held right now (tasks queued or running), and the tasks waiting for one.</td></tr>
+<tr><td><a href="../function/loom~3A~3AIsCancelled.html">loom::IsCancelled</a></td><td></td></tr>
+<tr><td><a href="../function/loom~3A~3AIsParkRequested.html">loom::IsParkRequested</a></td><td></td></tr>
+<tr><td><a href="../function/loom~3A~3AIsolated.html">loom::Isolated</a></td><td></td></tr>
+<tr><td><a href="../function/loom~3A~3ALimit.html">loom::Limit</a></td><td></td></tr>
+<tr><td><a href="../function/loom~3A~3ALiveTaskCount.html">loom::LiveTaskCount</a></td><td>Tasks submitted and not yet finished.</td></tr>
+<tr><td><a href="../function/loom~3A~3AParallelExclusiveScan.html">loom::ParallelExclusiveScan</a></td><td></td></tr>
+<tr><td><a href="../function/loom~3A~3AParallelFor.html">loom::ParallelFor</a></td><td></td></tr>
+<tr><td><a href="../function/loom~3A~3AParallelInclusiveScan.html">loom::ParallelInclusiveScan</a></td><td></td></tr>
+<tr><td><a href="../function/loom~3A~3AParallelReduce.html">loom::ParallelReduce</a></td><td>---- ParallelReduce --------------------------------------------------------- Reduces [begin, end) to one value, reproducibly: map(chunkBegin, chunkEnd) gives each chunk's partial result, and the partials are combined in index order, result = combine(combine(identity, p0), p1)..., on the calling thread.</td></tr>
+<tr><td><a href="../function/loom~3A~3AParallelSort.html">loom::ParallelSort</a></td><td></td></tr>
+<tr><td><a href="../function/loom~3A~3AParkAll.html">loom::ParkAll</a></td><td></td></tr>
+<tr><td><a href="../function/loom~3A~3AParkPoint.html">loom::ParkPoint</a></td><td></td></tr>
+<tr><td><a href="../function/loom~3A~3AParkedThreads.html">loom::ParkedThreads</a></td><td>Valid between a successful ParkAll and UnparkAll.</td></tr>
+<tr><td><a href="../function/loom~3A~3APendingTaskCount.html">loom::PendingTaskCount</a></td><td>Queue entries not yet started (a batch's group of up to 32 tasks counts once), across the pool's queues.</td></tr>
+<tr><td><a href="../function/loom~3A~3APumpMainThreadTasks.html">loom::PumpMainThreadTasks</a></td><td>---- Main thread ----------------------------------------------------------- Call once per frame from the engine loop: runs the main-affinity tasks queued when it starts, not those they queue as they run (a task that resubmits itself runs once per pump).</td></tr>
+<tr><td><a href="../function/loom~3A~3ARegisterDedicatedThread.html">loom::RegisterDedicatedThread</a></td><td>Spawns the thread.</td></tr>
+<tr><td><a href="../function/loom~3A~3ARegisterParkParticipant.html">loom::RegisterParkParticipant</a></td><td></td></tr>
+<tr><td><a href="../function/loom~3A~3AReleaseLane.html">loom::ReleaseLane</a></td><td></td></tr>
+<tr><td><a href="../function/loom~3A~3AResumeOn.html">loom::ResumeOn</a></td><td></td></tr>
+<tr><td><a href="../function/loom~3A~3ARun.html">loom::Run</a></td><td>Runs the graph and waits for it, rethrowing a node's exception.</td></tr>
+<tr><td><a href="../function/loom~3A~3ASetLimit.html">loom::SetLimit</a></td><td>Changes the limit while tasks use the limiter, from any thread.</td></tr>
+<tr><td><a href="../function/loom~3A~3ASetProfilerStateHook.html">loom::SetProfilerStateHook</a></td><td></td></tr>
+<tr><td><a href="../function/loom~3A~3ASetProfilerZoneHook.html">loom::SetProfilerZoneHook</a></td><td></td></tr>
+<tr><td><a href="../function/loom~3A~3ASignal.html">loom::Signal</a></td><td>Lowers the count by n (n of 0 or less does nothing).</td></tr>
+<tr><td><a href="../function/loom~3A~3ASnapshotPool.html">loom::SnapshotPool</a></td><td></td></tr>
+<tr><td><a href="../function/loom~3A~3ASubmit.html">loom::Submit</a></td><td>---- Submission ------------------------------------------------------------</td></tr>
+<tr><td><a href="../function/loom~3A~3ATryHelp.html">loom::TryHelp</a></td><td>run at most one eligible task; true if one ran</td></tr>
+<tr><td><a href="../function/loom~3A~3ATryWaitFor.html">loom::TryWaitFor</a></td><td>WaitFor with a time limit: true once the count reached zero (rethrowing as WaitFor does), false if <code>timeoutMs</code> passed first.</td></tr>
+<tr><td><a href="../function/loom~3A~3AUnparkAll.html">loom::UnparkAll</a></td><td></td></tr>
+<tr><td><a href="../function/loom~3A~3AUnregisterDedicatedThread.html">loom::UnregisterDedicatedThread</a></td><td>Runs every task submitted to the thread first, then joins it: the queued ones, the ones still waiting for their counters or a limiter's unit, and the ones its tasks submit meanwhile.</td></tr>
+<tr><td><a href="../function/loom~3A~3AUnregisterParkParticipant.html">loom::UnregisterParkParticipant</a></td><td></td></tr>
+<tr><td><a href="../function/loom~3A~3AWaitFor.html">loom::WaitFor</a></td><td>Returns when the count reaches zero.</td></tr>
+<tr><td><a href="../function/loom~3A~3AWaitingTasks.html">loom::WaitingTasks</a></td><td></td></tr>
+<tr><td><a href="../function/loom~3A~3AWorkerCount.html">loom::WorkerCount</a></td><td>see Introspection below</td></tr>
+</table></div>
+<h2 id="macros">Macros</h2>
+<div class="table-wrap"><table>
+<tr><th>Name</th><th>Description</th></tr>
+<tr><td><a href="../macro/LOOM_VERSION_MAJOR.html">LOOM_VERSION_MAJOR</a></td><td>loom's version, for code that must build against more than one release:</td></tr>
+<tr><td><a href="../macro/LOOM_VERSION_MINOR.html">LOOM_VERSION_MINOR</a></td><td>loom's version, for code that must build against more than one release:</td></tr>
+<tr><td><a href="../macro/LOOM_VERSION_PATCH.html">LOOM_VERSION_PATCH</a></td><td>loom's version, for code that must build against more than one release:</td></tr>
+<tr><td><a href="../macro/LOOM_VERSION_STRING.html">LOOM_VERSION_STRING</a></td><td>loom's version, for code that must build against more than one release:</td></tr>
+</table></div>
+<h2 id="constants">Constants</h2>
+<div class="table-wrap"><table>
+<tr><th>Name</th><th>Description</th></tr>
+<tr><td><a href="../constant/loom~3A~3AkInvalidCounter.html">loom::kInvalidCounter</a></td><td></td></tr>
+<tr><td><a href="../constant/loom~3A~3AkInvalidDedicated.html">loom::kInvalidDedicated</a></td><td></td></tr>
+<tr><td><a href="../constant/loom~3A~3AkInvalidLane.html">loom::kInvalidLane</a></td><td></td></tr>
+<tr><td><a href="../constant/loom~3A~3AkInvalidLimiter.html">loom::kInvalidLimiter</a></td><td></td></tr>
+<tr><td><a href="../constant/loom~3A~3AkNoUnit.html">loom::kNoUnit</a></td><td>Which of its limiter's units the running task holds: an index in [0, limit), the same for the whole run and different from every other task of that limiter running at the same time, so it can pick one of <code>limit</code> scratch buffers or staging slots without a lock.</td></tr>
+</table></div>
+</article>
+    <footer class="foot">loom documentation · 255 entries</footer>
+  </main>
+</div>
+<script>window.DOC_ROOT = "../";</script>
+<script src="../search.js"></script>
+</body>
+</html>

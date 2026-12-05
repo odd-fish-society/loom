@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>loom::AddToCounter - loom</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="../index.html">loom docs</a>
+  <div class="search">
+    <input id="search" type="search" placeholder="Search the docs" autocomplete="off" aria-label="Search the docs">
+    <ol id="results" hidden></ol>
+  </div>
+</header>
+<div class="layout">
+  <nav class="side" aria-label="Contents">
+    <h2>Guide</h2>
+    <a href="../manual/rules.html">The rules</a>
+    <h2>Internals</h2>
+    <a href="../manual/design.html">Design</a>
+    <h2>Reference</h2>
+    <a href="../index/types.html">Types</a>
+    <a href="../index/functions.html">Functions</a>
+
+  </nav>
+  <main class="page">
+<article>
+<h1 id="loom-addtocounter">loom::AddToCounter</h1>
+<p><em>Function</em></p>
+<pre><code>bool AddToCounter(CounterHandle, int n = 1)</code></pre>
+<p>Raises a count that has not reached zero yet by n, for work that finds more work as it runs (a tree walk, culling a bounding-volume hierarchy): a task that signals the counter adds 1 for each task it submits that will signal it too, so one counter and one wait cover the whole tree, with no task waiting for its children.</p>
+<p>True when added. False, changing nothing, once the count has reached zero, since its waits may already have returned. A running task that signals the counter always succeeds: its own signal is still to come.</p>
+</article>
+    <footer class="foot">loom documentation · 255 entries</footer>
+  </main>
+</div>
+<script>window.DOC_ROOT = "../";</script>
+<script src="../search.js"></script>
+</body>
+</html>

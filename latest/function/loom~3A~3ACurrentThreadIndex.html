@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>loom::CurrentThreadIndex - loom</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="../index.html">loom docs</a>
+  <div class="search">
+    <input id="search" type="search" placeholder="Search the docs" autocomplete="off" aria-label="Search the docs">
+    <ol id="results" hidden></ol>
+  </div>
+</header>
+<div class="layout">
+  <nav class="side" aria-label="Contents">
+    <h2>Guide</h2>
+    <a href="../manual/rules.html">The rules</a>
+    <h2>Internals</h2>
+    <a href="../manual/design.html">Design</a>
+    <h2>Reference</h2>
+    <a href="../index/types.html">Types</a>
+    <a href="../index/functions.html">Functions</a>
+
+  </nav>
+  <main class="page">
+<article>
+<h1 id="loom-currentthreadindex">loom::CurrentThreadIndex</h1>
+<p><em>Function</em></p>
+<pre><code>int CurrentThreadIndex()</code></pre>
+<p>---- Thread identity ------------------------------------------------------- A stable small index for the CALLING thread, taken on its first call into loom (a pool's construction, for the thread that builds it; a worker's or dedicated thread's start).</p>
+<p>Consumers key per-thread scratch (debug_draw's command chunks) on this index. Which thread gets which is not fixed: the main thread has 0 only if it asked first, and a later pool's worker can take 0 once the thread that held it has exited.</p>
+<p>A thread keeps its index until it exits; then the index goes back, and the next new thread takes the lowest one free. So the indices stay below the most threads alive at once, however many pools come and go, and two threads alive at the same time never share one. Whatever a thread left keyed on its index is there for the next thread that takes it, after everything the exited thread wrote.</p>
+</article>
+    <footer class="foot">loom documentation · 255 entries</footer>
+  </main>
+</div>
+<script>window.DOC_ROOT = "../";</script>
+<script src="../search.js"></script>
+</body>
+</html>

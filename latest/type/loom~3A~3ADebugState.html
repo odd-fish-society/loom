@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>loom::DebugState - loom</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="../index.html">loom docs</a>
+  <div class="search">
+    <input id="search" type="search" placeholder="Search the docs" autocomplete="off" aria-label="Search the docs">
+    <ol id="results" hidden></ol>
+  </div>
+</header>
+<div class="layout">
+  <nav class="side" aria-label="Contents">
+    <h2>Guide</h2>
+    <a href="../manual/rules.html">The rules</a>
+    <h2>Internals</h2>
+    <a href="../manual/design.html">Design</a>
+    <h2>Reference</h2>
+    <a href="../index/types.html">Types</a>
+    <a href="../index/functions.html">Functions</a>
+
+  </nav>
+  <main class="page">
+<article>
+<h1 id="loom-debugstate">loom::DebugState</h1>
+<p><em>Type</em></p>
+<p><em>No description yet.</em></p>
+<h2 id="members">Members</h2>
+<div class="table-wrap"><table>
+<tr><th>Name</th><th>Type</th><th>Description</th></tr>
+<tr><td><a href="../member/loom~3A~3ADebugState.threads.html">threads</a></td><td><code>std::vector&lt;DebugThread&gt;</code></td><td>the main thread first</td></tr>
+<tr><td><a href="../member/loom~3A~3ADebugState.counters.html">counters</a></td><td><code>std::vector&lt;DebugCounter&gt;</code></td><td></td></tr>
+<tr><td><a href="../member/loom~3A~3ADebugState.limiters.html">limiters</a></td><td><code>std::vector&lt;DebugLimiter&gt;</code></td><td></td></tr>
+<tr><td><a href="../member/loom~3A~3ADebugState.regions.html">regions</a></td><td><code>std::vector&lt;DebugRegion&gt;</code></td><td>in order of region number</td></tr>
+<tr><td><a href="../member/loom~3A~3ADebugState.liveTasks.html">liveTasks</a></td><td><code>int</code></td><td></td></tr>
+<tr><td><a href="../member/loom~3A~3ADebugState.queueDepth.html">queueDepth</a></td><td><code>int</code></td><td>in the AnyWorker queues (every priority)</td></tr>
+<tr><td><a href="../member/loom~3A~3ADebugState.highQueueDepth.html">highQueueDepth</a></td><td><code>int</code></td><td></td></tr>
+<tr><td><a href="../member/loom~3A~3ADebugState.lowQueueDepth.html">lowQueueDepth</a></td><td><code>int</code></td><td></td></tr>
+<tr><td><a href="../member/loom~3A~3ADebugState.mainQueueDepth.html">mainQueueDepth</a></td><td><code>int</code></td><td>waiting for the main thread to pump or wait</td></tr>
+<tr><td><a href="../member/loom~3A~3ADebugState.busy.html">busy</a></td><td><code>bool</code></td><td>some table could not be read at all</td></tr>
+<tr><td><a href="../member/loom~3A~3ADebugState.threadRecords.html">threadRecords</a></td><td><code>bool</code></td><td>False when loom was built with LOOM_NO_THREAD_RECORDS (CMake: LOOM_THREAD_RECORDS=OFF), which leaves out what each thread is running, waiting on and isolated in: those DebugThread fields stay empty, and so do the regions' thread lists.</td></tr>
+</table></div>
+</article>
+    <footer class="foot">loom documentation · 255 entries</footer>
+  </main>
+</div>
+<script>window.DOC_ROOT = "../";</script>
+<script src="../search.js"></script>
+</body>
+</html>

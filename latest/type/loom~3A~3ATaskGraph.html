@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>loom::TaskGraph - loom</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="../index.html">loom docs</a>
+  <div class="search">
+    <input id="search" type="search" placeholder="Search the docs" autocomplete="off" aria-label="Search the docs">
+    <ol id="results" hidden></ol>
+  </div>
+</header>
+<div class="layout">
+  <nav class="side" aria-label="Contents">
+    <h2>Guide</h2>
+    <a href="../manual/rules.html">The rules</a>
+    <h2>Internals</h2>
+    <a href="../manual/design.html">Design</a>
+    <h2>Reference</h2>
+    <a href="../index/types.html">Types</a>
+    <a href="../index/functions.html">Functions</a>
+
+  </nav>
+  <main class="page">
+<article>
+<h1 id="loom-taskgraph">loom::TaskGraph</h1>
+<p><em>Type</em></p>
+<p><em>No description yet.</em></p>
+<h2 id="functions">Functions</h2>
+<div class="table-wrap"><table>
+<tr><th>Name</th><th>Description</th></tr>
+<tr><td><a href="../method/loom~3A~3ATaskGraph.TaskGraph.html">TaskGraph</a></td><td></td></tr>
+<tr><td><a href="../method/loom~3A~3ATaskGraph.~7ETaskGraph.html">~TaskGraph</a></td><td>asserts it is not running; destroys its callables</td></tr>
+<tr><td><a href="../method/loom~3A~3ATaskGraph.operator~3D.html">operator=</a></td><td></td></tr>
+<tr><td><a href="../method/loom~3A~3ATaskGraph.Add.html">Add</a></td><td>A node that calls a callable on every run.</td></tr>
+<tr><td><a href="../method/loom~3A~3ATaskGraph.Precede.html">Precede</a></td><td><code>after</code> starts only once <code>before</code> has finished.</td></tr>
+<tr><td><a href="../method/loom~3A~3ATaskGraph.Clear.html">Clear</a></td><td></td></tr>
+<tr><td><a href="../method/loom~3A~3ATaskGraph.NodeCount.html">NodeCount</a></td><td></td></tr>
+<tr><td><a href="../method/loom~3A~3ATaskGraph.IsRunning.html">IsRunning</a></td><td>True from Submit until the last node has finished (just before the run's counter is signalled).</td></tr>
+<tr><td><a href="../method/loom~3A~3ATaskGraph.Validate.html">Validate</a></td><td>False when the order has a cycle; Submit asserts there is none.</td></tr>
+</table></div>
+</article>
+    <footer class="foot">loom documentation · 255 entries</footer>
+  </main>
+</div>
+<script>window.DOC_ROOT = "../";</script>
+<script src="../search.js"></script>
+</body>
+</html>

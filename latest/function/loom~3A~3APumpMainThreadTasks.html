@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>loom::PumpMainThreadTasks - loom</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="../index.html">loom docs</a>
+  <div class="search">
+    <input id="search" type="search" placeholder="Search the docs" autocomplete="off" aria-label="Search the docs">
+    <ol id="results" hidden></ol>
+  </div>
+</header>
+<div class="layout">
+  <nav class="side" aria-label="Contents">
+    <h2>Guide</h2>
+    <a href="../manual/rules.html">The rules</a>
+    <h2>Internals</h2>
+    <a href="../manual/design.html">Design</a>
+    <h2>Reference</h2>
+    <a href="../index/types.html">Types</a>
+    <a href="../index/functions.html">Functions</a>
+
+  </nav>
+  <main class="page">
+<article>
+<h1 id="loom-pumpmainthreadtasks">loom::PumpMainThreadTasks</h1>
+<p><em>Function</em></p>
+<pre><code>void PumpMainThreadTasks()</code></pre>
+<p>---- Main thread ----------------------------------------------------------- Call once per frame from the engine loop: runs the main-affinity tasks queued when it starts, not those they queue as they run (a task that resubmits itself runs once per pump).</p>
+<p>WaitFor on the main thread runs them too. On the main thread only: elsewhere it asserts and does nothing. Inside an Isolated region it runs only that region's tasks, as a wait there does.</p>
+</article>
+    <footer class="foot">loom documentation · 255 entries</footer>
+  </main>
+</div>
+<script>window.DOC_ROOT = "../";</script>
+<script src="../search.js"></script>
+</body>
+</html>

@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>loom::ParallelForFn - loom</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="../index.html">loom docs</a>
+  <div class="search">
+    <input id="search" type="search" placeholder="Search the docs" autocomplete="off" aria-label="Search the docs">
+    <ol id="results" hidden></ol>
+  </div>
+</header>
+<div class="layout">
+  <nav class="side" aria-label="Contents">
+    <h2>Guide</h2>
+    <a href="../manual/rules.html">The rules</a>
+    <h2>Internals</h2>
+    <a href="../manual/design.html">Design</a>
+    <h2>Reference</h2>
+    <a href="../index/types.html">Types</a>
+    <a href="../index/functions.html">Functions</a>
+
+  </nav>
+  <main class="page">
+<article>
+<h1 id="loom-parallelforfn">loom::ParallelForFn</h1>
+<p><em>Type</em></p>
+<p>---- ParallelFor ------------------------------------------------------------ Runs fn over [begin, end) on the pool and waits.</p>
+<p><code>fn</code> is invoked as fn(subBegin, subEnd, userData) on disjoint pieces covering the range, each index exactly once, in no particular order.</p>
+<p>chunkSize 0 (or the overloads without one) chunks automatically: the range starts as one piece per thread, and a piece splits off half its remaining work whenever a worker is idle, so an uneven workload still spreads and a busy pool pays almost nothing. Otherwise the range is cut into ceil((end-begin)/chunkSize) fixed chunks of at most chunkSize indices (the last takes the remainder), one task each.</p>
+<p>If fn throws, the pieces not yet started are skipped and ParallelFor rethrows the first exception. Each call allocates its piece records (one array, two for automatic chunking); the tasks themselves never allocate. The lambda forms call the callable in place (it lives on the caller's stack), never a heap copy.</p>
+<div class="table-wrap"><table>
+<tr><th></th><th></th></tr>
+<tr><td>Type</td><td><code>void (*)(size_t begin, size_t end, void* userData)</code></td></tr>
+</table></div>
+</article>
+    <footer class="foot">loom documentation · 255 entries</footer>
+  </main>
+</div>
+<script>window.DOC_ROOT = "../";</script>
+<script src="../search.js"></script>
+</body>
+</html>

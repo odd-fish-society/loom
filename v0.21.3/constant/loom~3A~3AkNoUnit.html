@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>loom::kNoUnit - loom</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="../index.html">loom docs</a>
+  <div class="search">
+    <input id="search" type="search" placeholder="Search the docs" autocomplete="off" aria-label="Search the docs">
+    <ol id="results" hidden></ol>
+  </div>
+</header>
+<div class="layout">
+  <nav class="side" aria-label="Contents">
+    <h2>Guide</h2>
+    <a href="../manual/rules.html">The rules</a>
+    <h2>Internals</h2>
+    <a href="../manual/design.html">Design</a>
+    <h2>Reference</h2>
+    <a href="../index/types.html">Types</a>
+    <a href="../index/functions.html">Functions</a>
+
+  </nav>
+  <main class="page">
+<article>
+<h1 id="loom-knounit">loom::kNoUnit</h1>
+<p><em>Constant</em></p>
+<p>Which of its limiter's units the running task holds: an index in [0, limit), the same for the whole run and different from every other task of that limiter running at the same time, so it can pick one of <code>limit</code> scratch buffers or staging slots without a lock.</p>
+<p>Indices are reused, the most recently freed first (so on a new limiter 0 comes first, but not necessarily later, once others have been freed since), so the buffers in use stay few and warm. kNoUnit outside a limited task. After the limit is lowered, a task over the new limit can get an index at or above it (until enough tasks have finished); size buffers for the highest limit used. A future's task has none once its value is ready.</p>
+<div class="table-wrap"><table>
+<tr><th></th><th></th></tr>
+<tr><td>Type</td><td><code>uint32_t</code></td></tr>
+<tr><td>Value</td><td><code>~0u</code></td></tr>
+</table></div>
+</article>
+    <footer class="foot">loom documentation · 255 entries</footer>
+  </main>
+</div>
+<script>window.DOC_ROOT = "../";</script>
+<script src="../search.js"></script>
+</body>
+</html>

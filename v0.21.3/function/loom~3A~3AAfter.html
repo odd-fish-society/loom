@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>loom::After - loom</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="../index.html">loom docs</a>
+  <div class="search">
+    <input id="search" type="search" placeholder="Search the docs" autocomplete="off" aria-label="Search the docs">
+    <ol id="results" hidden></ol>
+  </div>
+</header>
+<div class="layout">
+  <nav class="side" aria-label="Contents">
+    <h2>Guide</h2>
+    <a href="../manual/rules.html">The rules</a>
+    <h2>Internals</h2>
+    <a href="../manual/design.html">Design</a>
+    <h2>Reference</h2>
+    <a href="../index/types.html">Types</a>
+    <a href="../index/functions.html">Functions</a>
+
+  </nav>
+  <main class="page">
+<article>
+<h1 id="loom-after">loom::After</h1>
+<p><em>Function</em></p>
+<pre><code>template &lt;typename T&gt; detail::FutureAwaiter&lt;T, false&gt; After(Future&lt;T&gt;&amp; future, const TaskDesc&amp; opts)
+template &lt;typename T&gt; detail::FutureAwaiter&lt;T, true&gt; After(Future&lt;T&gt;&amp;&amp; future, const TaskDesc&amp; opts)
+detail::CounterAwaiter After(CounterHandle counter)
+detail::CounterAwaiter After(CounterHandle counter, const TaskDesc&amp; opts)
+detail::CounterAwaiter After(std::span&lt;const CounterHandle&gt; counters)
+detail::CounterAwaiter After(std::span&lt;const CounterHandle&gt; counters, const TaskDesc&amp; opts)
+detail::CounterAwaiter After(std::initializer_list&lt;CounterHandle&gt; counters)
+detail::CounterAwaiter After(std::initializer_list&lt;CounterHandle&gt; counters, const TaskDesc&amp; opts)</code></pre>
+<p>The span is read when the coroutine suspends and again as it resumes (for a failed counter's error), so its storage must live until co_await returns; a braced list in the co_await expression does.</p>
+</article>
+    <footer class="foot">loom documentation · 255 entries</footer>
+  </main>
+</div>
+<script>window.DOC_ROOT = "../";</script>
+<script src="../search.js"></script>
+</body>
+</html>

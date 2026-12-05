@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>loom::ParkedThread - loom</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="../index.html">loom docs</a>
+  <div class="search">
+    <input id="search" type="search" placeholder="Search the docs" autocomplete="off" aria-label="Search the docs">
+    <ol id="results" hidden></ol>
+  </div>
+</header>
+<div class="layout">
+  <nav class="side" aria-label="Contents">
+    <h2>Guide</h2>
+    <a href="../manual/rules.html">The rules</a>
+    <h2>Internals</h2>
+    <a href="../manual/design.html">Design</a>
+    <h2>Reference</h2>
+    <a href="../index/types.html">Types</a>
+    <a href="../index/functions.html">Functions</a>
+
+  </nav>
+  <main class="page">
+<article>
+<h1 id="loom-parkedthread">loom::ParkedThread</h1>
+<p><em>Type</em></p>
+<p>---- Parking ---------------------------------------------------------------- Stops every pool thread (the workers, the dedicated threads, the lanes) at a known point: each finishes its current task, records its own stack and blocks at its loop top until UnparkAll.</p>
+<p>Queued tasks stay queued; the caller keeps running. ParkAll returns true once every worker and every dedicated thread registered at that moment has parked, and each participant has checked in. It returns false, with every thread released again, when one did not within <code>timeoutMs</code> (a long task). One park at a time, and not from a pool thread (it would wait for itself): either asserts, and returns false without touching the park in effect. A dedicated thread unregistered while parked leaves the park to exit once nothing is addressed to it; a task still addressed to it runs only after UnparkAll, so the unregister waits until then, and from the thread that called ParkAll it would wait for good. Shutdown ends a park still in effect.</p>
+<h2 id="members">Members</h2>
+<div class="table-wrap"><table>
+<tr><th>Name</th><th>Type</th><th>Description</th></tr>
+<tr><td><a href="../member/loom~3A~3AParkedThread.index.html">index</a></td><td><code>int</code></td><td></td></tr>
+<tr><td><a href="../member/loom~3A~3AParkedThread.name.html">name</a></td><td><code>std::string</code></td><td></td></tr>
+<tr><td><a href="../member/loom~3A~3AParkedThread.osThreadId.html">osThreadId</a></td><td><code>long</code></td><td>the kernel tid (/proc/self/task/&lt;tid&gt;)</td></tr>
+<tr><td><a href="../member/loom~3A~3AParkedThread.returnAddresses.html">returnAddresses</a></td><td><code>std::vector&lt;uintptr_t&gt;</code></td><td>innermost first</td></tr>
+</table></div>
+</article>
+    <footer class="foot">loom documentation · 255 entries</footer>
+  </main>
+</div>
+<script>window.DOC_ROOT = "../";</script>
+<script src="../search.js"></script>
+</body>
+</html>

@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>loom::CreateLimiter - loom</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="../index.html">loom docs</a>
+  <div class="search">
+    <input id="search" type="search" placeholder="Search the docs" autocomplete="off" aria-label="Search the docs">
+    <ol id="results" hidden></ol>
+  </div>
+</header>
+<div class="layout">
+  <nav class="side" aria-label="Contents">
+    <h2>Guide</h2>
+    <a href="../manual/rules.html">The rules</a>
+    <h2>Internals</h2>
+    <a href="../manual/design.html">Design</a>
+    <h2>Reference</h2>
+    <a href="../index/types.html">Types</a>
+    <a href="../index/functions.html">Functions</a>
+
+  </nav>
+  <main class="page">
+<article>
+<h1 id="loom-createlimiter">loom::CreateLimiter</h1>
+<p><em>Function</em></p>
+<pre><code>LimiterHandle CreateLimiter(uint32_t limit)</code></pre>
+<p>---- Concurrency limits ------------------------------------------------------- A limiter caps how many of its tasks are in flight at once, so a kind of work cannot take every worker: asset decompression on at most 4 threads while the frame keeps the rest, or uploads that each need one of N staging buffers.</p>
+<p>A task with TaskDesc::limiter takes one of the limiter's units when it becomes runnable (at Submit, or once its counters reach zero) and gives it back when it finishes. While none is free it waits in the limiter, not in a queue, and the task that finishes hands its unit to the next one: High tasks first (the latest High first among them, as each goes to the front), otherwise in the order they became runnable (two that become runnable at the same moment, on different threads, go in either order). A limit of 1 makes a serial queue.</p>
+<p>A unit is held from queuing to the end of the run, so at most <code>limit</code> of the tasks are queued or running, never more running. Low priority decides when background work may start; a limiter decides how many workers it may hold once it has. Tasks without a limiter pay one untaken branch.</p>
+<p>A limited task must not wait for another task of its own limiter: with every unit held, that task never becomes runnable. Limited tasks may be of any affinity, may be TaskGraph nodes, and are skipped by Cancel as usual (a skipped or throwing task gives its unit back too).</p>
+</article>
+    <footer class="foot">loom documentation · 255 entries</footer>
+  </main>
+</div>
+<script>window.DOC_ROOT = "../";</script>
+<script src="../search.js"></script>
+</body>
+</html>

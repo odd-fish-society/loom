@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Add - loom</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="../index.html">loom docs</a>
+  <div class="search">
+    <input id="search" type="search" placeholder="Search the docs" autocomplete="off" aria-label="Search the docs">
+    <ol id="results" hidden></ol>
+  </div>
+</header>
+<div class="layout">
+  <nav class="side" aria-label="Contents">
+    <h2>Guide</h2>
+    <a href="../manual/rules.html">The rules</a>
+    <h2>Internals</h2>
+    <a href="../manual/design.html">Design</a>
+    <h2>Reference</h2>
+    <a href="../index/types.html">Types</a>
+    <a href="../index/functions.html">Functions</a>
+
+  </nav>
+  <main class="page">
+<article>
+<h1 id="add">Add</h1>
+<p><em>Method</em> of <a href="../type/loom~3A~3ATaskGraph.html">loom::TaskGraph</a></p>
+<pre><code>Node Add(const TaskDesc&amp; desc)
+template &lt;typename F&gt; requires std::is_invocable_v&lt;std::decay_t&lt;F&gt;&amp;&gt; Node Add(F&amp;&amp; fn, const TaskDesc&amp; opts = {})</code></pre>
+<p>A node that calls a callable on every run.</p>
+<p>The graph keeps it (one heap allocation, at Add) and destroys it with the graph or on Clear.</p>
+</article>
+    <footer class="foot">loom documentation · 255 entries</footer>
+  </main>
+</div>
+<script>window.DOC_ROOT = "../";</script>
+<script src="../search.js"></script>
+</body>
+</html>

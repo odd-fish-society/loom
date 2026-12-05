@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>loom::ProfilerZoneFn - loom</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="../index.html">loom docs</a>
+  <div class="search">
+    <input id="search" type="search" placeholder="Search the docs" autocomplete="off" aria-label="Search the docs">
+    <ol id="results" hidden></ol>
+  </div>
+</header>
+<div class="layout">
+  <nav class="side" aria-label="Contents">
+    <h2>Guide</h2>
+    <a href="../manual/rules.html">The rules</a>
+    <h2>Internals</h2>
+    <a href="../manual/design.html">Design</a>
+    <h2>Reference</h2>
+    <a href="../index/types.html">Types</a>
+    <a href="../index/functions.html">Functions</a>
+
+  </nav>
+  <main class="page">
+<article>
+<h1 id="loom-profilerzonefn">loom::ProfilerZoneFn</h1>
+<p><em>Type</em></p>
+<p>Per-task zones: loom marks a &quot;Task&quot; zone around each task's execution.</p>
+<p>The hook maps these onto the profiler's ZoneBegin/ZoneEnd: the begin call returns a handle, and loom passes it back with the matching end. The task's name id (0 = unnamed; the hook falls back to <code>name</code>) and its TaskDesc::profilerTag come along, so the host can tell apart named tasks with different tags (the engine's windows) in the timeline. A zone's end goes to the hook its begin went to: one installed or removed while a task runs sees no half pairs.</p>
+<div class="table-wrap"><table>
+<tr><th></th><th></th></tr>
+<tr><td>Type</td><td><code>uint64_t (*)(int threadIndex, uint32_t nameId, uint8_t profilerTag, const char* name, bool begin, uint64_t handle)</code></td></tr>
+</table></div>
+</article>
+    <footer class="foot">loom documentation · 255 entries</footer>
+  </main>
+</div>
+<script>window.DOC_ROOT = "../";</script>
+<script src="../search.js"></script>
+</body>
+</html>

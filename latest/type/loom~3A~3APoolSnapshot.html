@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>loom::PoolSnapshot - loom</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="../index.html">loom docs</a>
+  <div class="search">
+    <input id="search" type="search" placeholder="Search the docs" autocomplete="off" aria-label="Search the docs">
+    <ol id="results" hidden></ol>
+  </div>
+</header>
+<div class="layout">
+  <nav class="side" aria-label="Contents">
+    <h2>Guide</h2>
+    <a href="../manual/rules.html">The rules</a>
+    <h2>Internals</h2>
+    <a href="../manual/design.html">Design</a>
+    <h2>Reference</h2>
+    <a href="../index/types.html">Types</a>
+    <a href="../index/functions.html">Functions</a>
+
+  </nav>
+  <main class="page">
+<article>
+<h1 id="loom-poolsnapshot">loom::PoolSnapshot</h1>
+<p><em>Type</em></p>
+<p><em>No description yet.</em></p>
+<h2 id="members">Members</h2>
+<div class="table-wrap"><table>
+<tr><th>Name</th><th>Type</th><th>Description</th></tr>
+<tr><td><a href="../member/loom~3A~3APoolSnapshot.threads.html">threads</a></td><td><code>std::vector&lt;ThreadStatsView&gt;</code></td><td>pool workers + dedicated threads</td></tr>
+<tr><td><a href="../member/loom~3A~3APoolSnapshot.queueDepth.html">queueDepth</a></td><td><code>int</code></td><td>Queue depths count entries: a batch's tasks queue in groups of up to 32, and a queued group counts once.</td></tr>
+<tr><td><a href="../member/loom~3A~3APoolSnapshot.mainQueueDepth.html">mainQueueDepth</a></td><td><code>int</code></td><td>the main-affinity queue</td></tr>
+<tr><td><a href="../member/loom~3A~3APoolSnapshot.liveTasks.html">liveTasks</a></td><td><code>int</code></td><td></td></tr>
+<tr><td><a href="../member/loom~3A~3APoolSnapshot.pendingTasks.html">pendingTasks</a></td><td><code>int</code></td><td></td></tr>
+<tr><td><a href="../member/loom~3A~3APoolSnapshot.counterCount.html">counterCount</a></td><td><code>int</code></td><td></td></tr>
+</table></div>
+</article>
+    <footer class="foot">loom documentation · 255 entries</footer>
+  </main>
+</div>
+<script>window.DOC_ROOT = "../";</script>
+<script src="../search.js"></script>
+</body>
+</html>

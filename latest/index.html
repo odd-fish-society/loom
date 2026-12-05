@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Home - loom</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="index.html">loom docs</a>
+  <div class="search">
+    <input id="search" type="search" placeholder="Search the docs" autocomplete="off" aria-label="Search the docs">
+    <ol id="results" hidden></ol>
+  </div>
+</header>
+<div class="layout">
+  <nav class="side" aria-label="Contents">
+    <h2>Guide</h2>
+    <a href="manual/rules.html">The rules</a>
+    <h2>Internals</h2>
+    <a href="manual/design.html">Design</a>
+    <h2>Reference</h2>
+    <a href="index/types.html">Types</a>
+    <a href="index/functions.html">Functions</a>
+
+  </nav>
+  <main class="page">
+<article>
+<h1 id="loom-documentation">loom documentation</h1>
+<p>A task and threading library for C++20: one pool of worker threads, dedicated threads and lanes, atomic counters as the only synchronisation primitive, and help-while-waiting, so a thread that waits on work runs eligible tasks instead of sleeping.</p>
+<h2 id="guide">Guide</h2>
+<ul>
+<li><a href="manual/rules.html">The rules</a> - loom keeps its own state consistent under any interleaving.
+</li>
+</ul>
+<h2 id="internals">Internals</h2>
+<ul>
+<li><a href="manual/design.html">Design</a> - This is a draft of how loom works inside; the header (<code>include/loom/loom.h</code>) is the contract.
+</li>
+</ul>
+<h2 id="reference">Reference</h2>
+<ul>
+<li><a href="index/types.html">Types</a>
+</li>
+<li><a href="index/functions.html">Functions</a>
+</li>
+</ul>
+</article>
+    <footer class="foot">loom documentation · 255 entries</footer>
+  </main>
+</div>
+<script>window.DOC_ROOT = "";</script>
+<script src="search.js"></script>
+</body>
+</html>

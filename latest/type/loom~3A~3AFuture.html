@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>loom::Future - loom</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="../index.html">loom docs</a>
+  <div class="search">
+    <input id="search" type="search" placeholder="Search the docs" autocomplete="off" aria-label="Search the docs">
+    <ol id="results" hidden></ol>
+  </div>
+</header>
+<div class="layout">
+  <nav class="side" aria-label="Contents">
+    <h2>Guide</h2>
+    <a href="../manual/rules.html">The rules</a>
+    <h2>Internals</h2>
+    <a href="../manual/design.html">Design</a>
+    <h2>Reference</h2>
+    <a href="../index/types.html">Types</a>
+    <a href="../index/functions.html">Functions</a>
+
+  </nav>
+  <main class="page">
+<article>
+<h1 id="loom-future">loom::Future</h1>
+<p><em>Type</em></p>
+<p><em>No description yet.</em></p>
+<h2 id="functions">Functions</h2>
+<div class="table-wrap"><table>
+<tr><th>Name</th><th>Description</th></tr>
+<tr><td><a href="../method/loom~3A~3AFuture.Future.html">Future</a></td><td></td></tr>
+<tr><td><a href="../method/loom~3A~3AFuture.~7EFuture.html">~Future</a></td><td></td></tr>
+<tr><td><a href="../method/loom~3A~3AFuture.operator~3D.html">operator=</a></td><td>Takes the other future's result, letting go of this one's first.</td></tr>
+<tr><td><a href="../method/loom~3A~3AFuture.IsValid.html">IsValid</a></td><td></td></tr>
+<tr><td><a href="../method/loom~3A~3AFuture.IsReady.html">IsReady</a></td><td>True once the value (or the error) is there; never waits.</td></tr>
+<tr><td><a href="../method/loom~3A~3AFuture.Wait.html">Wait</a></td><td>Waits for the value; Get calls it.</td></tr>
+<tr><td><a href="../method/loom~3A~3AFuture.TryWait.html">TryWait</a></td><td>Wait with a time limit: true once ready, false if <code>timeoutMs</code> passed first.</td></tr>
+<tr><td><a href="../method/loom~3A~3AFuture.Get.html">Get</a></td><td>Waits, then returns the value (a reference into the future, valid while it lives; move from it to take it), or rethrows the error.</td></tr>
+<tr><td><a href="../method/loom~3A~3AFuture.Then.html">Then</a></td><td>fn(value) (fn() for a void future) as a task once the value is ready; returns the future of its result.</td></tr>
+<tr><td><a href="../method/loom~3A~3AFuture.Counter.html">Counter</a></td><td>Zero once ready: for a task's waitsFor.</td></tr>
+<tr><td><a href="../method/loom~3A~3AFuture.operator~20co_await.html">operator co_await</a></td><td>co_await future, in a coroutine: the value (a reference into the future, or moved out of a temporary one), or the error rethrown.</td></tr>
+<tr><td><a href="../method/loom~3A~3AFuture.Reset.html">Reset</a></td><td>Drops the future (IsValid() is then false); its task, if still to come, runs anyway.</td></tr>
+</table></div>
+</article>
+    <footer class="foot">loom documentation · 255 entries</footer>
+  </main>
+</div>
+<script>window.DOC_ROOT = "../";</script>
+<script src="../search.js"></script>
+</body>
+</html>

@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shutdown - loom</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="../index.html">loom docs</a>
+  <div class="search">
+    <input id="search" type="search" placeholder="Search the docs" autocomplete="off" aria-label="Search the docs">
+    <ol id="results" hidden></ol>
+  </div>
+</header>
+<div class="layout">
+  <nav class="side" aria-label="Contents">
+    <h2>Guide</h2>
+    <a href="../manual/rules.html">The rules</a>
+    <h2>Internals</h2>
+    <a href="../manual/design.html">Design</a>
+    <h2>Reference</h2>
+    <a href="../index/types.html">Types</a>
+    <a href="../index/functions.html">Functions</a>
+
+  </nav>
+  <main class="page">
+<article>
+<h1 id="shutdown">Shutdown</h1>
+<p><em>Method</em> of <a href="../type/loom~3A~3APool.html">loom::Pool</a></p>
+<pre><code>void Shutdown()</code></pre>
+<p>Idempotent; a Shutdown called while another is under way returns once that one has (pumping meanwhile, on the main thread).</p>
+<p>Drains first: every submitted task runs, including work submitted while draining, and every WaitFor completes. Main-thread work runs on the calling thread when that is the main thread; called from another thread, it relies on the main thread's PumpMainThreadTasks, which keeps pumping through the drain. Then joins the workers and dedicated threads and uninstalls the pool. Drain-or-assert: tasks that could never run, held lanes and live tasks assert (see PoolConfig::shutdownTimeoutMs). Called from inside a task (the drain would wait for that task), it ends the program. From another thread, nothing but PumpMainThreadTasks may still be calling into loom once the drain is over: the main thread's frame loop should only pump from the moment Shutdown starts (a ParallelFor or a WaitFor still under way when the pool goes is a use after free), and stop calling loom once it is gone (HasActivePool). Shutdown returns only once no pump is still reading the pool, so the Pool may then be destroyed. A pool thread's thread-local destructors run as the thread exits, after the drain: a Submit, or a WaitFor on a counter that is not zero, from one ends the program. A child process forked from one with a live pool has none of its threads: it must end with _exit or exec, not by destroying the Pool (which would join threads that are not there).</p>
+</article>
+    <footer class="foot">loom documentation · 255 entries</footer>
+  </main>
+</div>
+<script>window.DOC_ROOT = "../";</script>
+<script src="../search.js"></script>
+</body>
+</html>

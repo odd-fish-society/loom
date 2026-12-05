@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>loom::DebugTask - loom</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="../index.html">loom docs</a>
+  <div class="search">
+    <input id="search" type="search" placeholder="Search the docs" autocomplete="off" aria-label="Search the docs">
+    <ol id="results" hidden></ol>
+  </div>
+</header>
+<div class="layout">
+  <nav class="side" aria-label="Contents">
+    <h2>Guide</h2>
+    <a href="../manual/rules.html">The rules</a>
+    <h2>Internals</h2>
+    <a href="../manual/design.html">Design</a>
+    <h2>Reference</h2>
+    <a href="../index/types.html">Types</a>
+    <a href="../index/functions.html">Functions</a>
+
+  </nav>
+  <main class="page">
+<article>
+<h1 id="loom-debugtask">loom::DebugTask</h1>
+<p><em>Type</em></p>
+<p>---- Debug dump --------------------------------------------------------------- Why does a wait not return?</p>
+<p>CaptureDebugState records what every pool thread (and the main thread) is running or waiting on, every live counter with the tasks waiting for it and the threads asleep on it, every limiter with the tasks waiting for a unit, and the Isolated regions threads are in with the tasks queued in each. DebugDump formats that as text.</p>
+<p>Call it from any thread while the pool lives: a watchdog thread, after a TryWaitFor timed out, or from a debugger. It takes each lock briefly and, rather than hang on a lock held by a stuck thread, marks what it could not read as busy. Things keep moving while it reads, so it is a best-effort picture, not one instant.</p>
+<p>Tasks are known by their TaskDesc::nameId; pass a TaskNameFn (the profiler's name table) to print names instead of ids. The text shows a counter as c&lt;index&gt;.&lt;generation&gt; and a limiter as l&lt;index&gt;.&lt;generation&gt;, threads by their CurrentThreadIndex in brackets, and an Isolated region as r&lt;number&gt;: each Isolated call is a region of its own, numbered as it begins. With no workers a region does not isolate, and none is shown.</p>
+<h2 id="members">Members</h2>
+<div class="table-wrap"><table>
+<tr><th>Name</th><th>Type</th><th>Description</th></tr>
+<tr><td><a href="../member/loom~3A~3ADebugTask.nameId.html">nameId</a></td><td><code>uint32_t</code></td><td></td></tr>
+<tr><td><a href="../member/loom~3A~3ADebugTask.priority.html">priority</a></td><td><code>Priority</code></td><td></td></tr>
+<tr><td><a href="../member/loom~3A~3ADebugTask.affinity.html">affinity</a></td><td><code>Affinity</code></td><td></td></tr>
+<tr><td><a href="../member/loom~3A~3ADebugTask.limiter.html">limiter</a></td><td><code>LimiterHandle</code></td><td></td></tr>
+<tr><td><a href="../member/loom~3A~3ADebugTask.region.html">region</a></td><td><code>uint32_t</code></td><td>the Isolated region it was submitted in (0 none)</td></tr>
+</table></div>
+</article>
+    <footer class="foot">loom documentation · 255 entries</footer>
+  </main>
+</div>
+<script>window.DOC_ROOT = "../";</script>
+<script src="../search.js"></script>
+</body>
+</html>

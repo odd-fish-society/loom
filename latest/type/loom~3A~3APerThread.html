@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>loom::PerThread - loom</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="../index.html">loom docs</a>
+  <div class="search">
+    <input id="search" type="search" placeholder="Search the docs" autocomplete="off" aria-label="Search the docs">
+    <ol id="results" hidden></ol>
+  </div>
+</header>
+<div class="layout">
+  <nav class="side" aria-label="Contents">
+    <h2>Guide</h2>
+    <a href="../manual/rules.html">The rules</a>
+    <h2>Internals</h2>
+    <a href="../manual/design.html">Design</a>
+    <h2>Reference</h2>
+    <a href="../index/types.html">Types</a>
+    <a href="../index/functions.html">Functions</a>
+
+  </nav>
+  <main class="page">
+<article>
+<h1 id="loom-perthread">loom::PerThread</h1>
+<p><em>Type</em></p>
+<p>---- Per-thread storage -------------------------------------------------------- One T per thread, made on that thread's first Local() call: a scratch buffer per worker, or a per-thread partial result (a histogram, a list of hits) merged once the work is done.</p>
+<p>Each T sits on its own cache lines, so threads never share one, and Local() after the first call is an index lookup with no lock.</p>
+<p>Local() may be called from any thread at once. ForEach, Size and Clear may not run while any thread can still call Local(): call them after the wait for that work has returned (the wait orders every thread's writes before them). A T outlives its thread (a finished worker's partial stays until Clear), and every one is destroyed with the PerThread. Keyed by CurrentThreadIndex: a thread that takes the index of one that has exited carries on with the T that thread left, so a partial keeps adding up and a scratch buffer is reused. At most 65536 threads alive at once can use it.</p>
+<h2 id="functions">Functions</h2>
+<div class="table-wrap"><table>
+<tr><th>Name</th><th>Description</th></tr>
+<tr><td><a href="../method/loom~3A~3APerThread.PerThread.html">PerThread</a></td><td>Every thread's T starts as a copy of <code>exemplar</code> (a sized buffer, a zeroed tally).</td></tr>
+<tr><td><a href="../method/loom~3A~3APerThread.~7EPerThread.html">~PerThread</a></td><td></td></tr>
+<tr><td><a href="../method/loom~3A~3APerThread.Local.html">Local</a></td><td>The calling thread's T, made on first use.</td></tr>
+<tr><td><a href="../method/loom~3A~3APerThread.ForEach.html">ForEach</a></td><td>fn(T&amp;) for every T made so far, in thread-index order.</td></tr>
+<tr><td><a href="../method/loom~3A~3APerThread.Size.html">Size</a></td><td></td></tr>
+<tr><td><a href="../method/loom~3A~3APerThread.Clear.html">Clear</a></td><td>Destroys every T; the next Local() on a thread makes a new one.</td></tr>
+</table></div>
+</article>
+    <footer class="foot">loom documentation · 255 entries</footer>
+  </main>
+</div>
+<script>window.DOC_ROOT = "../";</script>
+<script src="../search.js"></script>
+</body>
+</html>

@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>loom::PoolConfig - loom</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="../index.html">loom docs</a>
+  <div class="search">
+    <input id="search" type="search" placeholder="Search the docs" autocomplete="off" aria-label="Search the docs">
+    <ol id="results" hidden></ol>
+  </div>
+</header>
+<div class="layout">
+  <nav class="side" aria-label="Contents">
+    <h2>Guide</h2>
+    <a href="../manual/rules.html">The rules</a>
+    <h2>Internals</h2>
+    <a href="../manual/design.html">Design</a>
+    <h2>Reference</h2>
+    <a href="../index/types.html">Types</a>
+    <a href="../index/functions.html">Functions</a>
+
+  </nav>
+  <main class="page">
+<article>
+<h1 id="loom-poolconfig">loom::PoolConfig</h1>
+<p><em>Type</em></p>
+<p><em>No description yet.</em></p>
+<h2 id="members">Members</h2>
+<div class="table-wrap"><table>
+<tr><th>Name</th><th>Type</th><th>Description</th></tr>
+<tr><td><a href="../member/loom~3A~3APoolConfig.workerCount.html">workerCount</a></td><td><code>int</code></td><td>Default: one less than the CPUs this process may use (its affinity mask, capped by the CPU quota of its cgroup and of every cgroup above it), and at least 1.</td></tr>
+<tr><td><a href="../member/loom~3A~3APoolConfig.maxTasks.html">maxTasks</a></td><td><code>uint32_t</code></td><td>The task-slot pool's starting size, rounded up to 4096s.</td></tr>
+<tr><td><a href="../member/loom~3A~3APoolConfig.maxCounters.html">maxCounters</a></td><td><code>uint32_t</code></td><td>Counters and limiters live at once.</td></tr>
+<tr><td><a href="../member/loom~3A~3APoolConfig.maxLimiters.html">maxLimiters</a></td><td><code>uint32_t</code></td><td></td></tr>
+<tr><td><a href="../member/loom~3A~3APoolConfig.onThreadStart.html">onThreadStart</a></td><td><code>void (*)()</code></td><td>Runs first on every worker and dedicated thread (the engine's crash handler gives each its alternate signal stack here).</td></tr>
+<tr><td><a href="../member/loom~3A~3APoolConfig.shutdownTimeoutMs.html">shutdownTimeoutMs</a></td><td><code>uint32_t</code></td><td>Shutdown first drains: it runs every task (helping on the calling thread) until none is live, however long they take.</td></tr>
+</table></div>
+</article>
+    <footer class="foot">loom documentation · 255 entries</footer>
+  </main>
+</div>
+<script>window.DOC_ROOT = "../";</script>
+<script src="../search.js"></script>
+</body>
+</html>
