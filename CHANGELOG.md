@@ -43,7 +43,9 @@ any later version, check these:
   continuations to read the value instead of copying it, and main-thread
   work runs only on the thread that made the pool.
 
-## Unreleased
+## 0.21.3 (2026-12-04): docs with Lantern
+
+Existing callers don't need to change.
 
 - The docs are built with Lantern: `docs.cluau` declares them, the design
   and the rules are manual pages (`docs/manual/`), the API pages come from
